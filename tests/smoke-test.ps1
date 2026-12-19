@@ -8,7 +8,7 @@
       1. the version is detected and the hooks are installed (startup),
       2. a "[perf] MOD" line shows instanced plants being drawn (grass),
       3. without -Route: the game keeps running for -SoakSec more seconds with no exception inside the mod;
-         with -Route: the mod walks the player through the route (fixed time and weather, no traffic), saves five
+         with -Route: the mod, with the settings of release\ProperGrass.ini, walks the player through the route (fixed time and weather, no traffic), saves five
          views of each point and logs "[test] done". The screenshots are compared with the baseline of that install.
     Then it closes that game, puts the original .asi and INI back (unless -KeepBuild) and moves on to the next folder.
 
@@ -152,7 +152,8 @@ function Test-Game([string]$dir) {
     $routePath = Join-Path $mod $RouteName
     $hadAsi = Test-Path $asiPath; $hadIni = Test-Path $iniPath; $hadRoute = Test-Path $routePath
     if ($hadAsi) { Copy-Item $asiPath "$asiPath.smoke-bak" -Force }
-    if ($hadIni) { Copy-Item $iniPath "$iniPath.smoke-bak" -Force } else { Copy-Item $ReleaseIni $iniPath }
+    if ($hadIni) { Copy-Item $iniPath "$iniPath.smoke-bak" -Force }
+    if ($Route -or -not $hadIni) { Copy-Item $ReleaseIni $iniPath -Force }      # the route is compared with a baseline: the install's own settings must not change it
     $log = @(); $testStart = Get-Date
     try {
         Copy-Item $Asi $asiPath -Force
