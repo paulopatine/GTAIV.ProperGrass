@@ -27,6 +27,8 @@ static struct {
     float drawDistance = 0.f;      // 0 = use the game's plant radius
     float densityMul = 1.f, radiusMul = 1.5f, plantScale = 1.f, slopeAlign = 1.f;
     float normalTilt = 0.f; float edgeMargin = 0.5f, edgeSoft = 1.0f, fadeWidth = 12.f;
+    std::string testRoute;      // route file for tests/smoke-test.ps1 (empty = off)
+    int testRun = 0, testRecordKey = 0, testHour = 12, testWeather = 0; float testSettle = 10.f;
     std::string grassMaterials = "GRASS@EXT_GRASS_DRYPLANTS_SHORT,SHORT_GRASS@EXT_GRASS_DRYPLANTS_SHORT,GRASS_PATCHY@EXT_GRASS_DRYPLANTS_SHORT,GRASS_LONG@EXT_GRASS_DRYPLANTS_LONG";
 } cfg;
 static FILE* g_log;
@@ -320,7 +322,7 @@ static std::mutex g_instMx;
 static std::unordered_map<uintptr_t, TriData> g_byTri;     // tri ptr -> instances
 static std::unordered_set<int> g_badModels;                          // models we could not instance (fall back to game entities)
 static std::unordered_set<int> g_seenModels;
-static volatile LONG g_candCount = 0, g_candSuppressed = 0;
+static volatile LONG g_candCount = 0, g_candSuppressed = 0, g_candEntities = 0;
 static std::mutex g_badMx;
 static bool g_vegSeen[kMaxModels];
 static bool Rd(uintptr_t p, uintptr_t* o) { if (!p || IsBadReadPtr((void*)p, 4)) return false; *o = *(uintptr_t*)p; return true; }
@@ -445,7 +447,7 @@ static void hCandAddImpl(void* mgr, void* edx, const float* pos, const float* nr
             return;               // do not create a game entity
         }
     }
-    InterlockedIncrement(&g_nEnt);
+    InterlockedIncrement(&g_nEnt); InterlockedIncrement(&g_candEntities);
     if (cfg.grassMaterialFix) MarkTriEntity((uintptr_t)tri, pos);
     oCandAdd(mgr, edx, pos, nrm, item, tri);
 }
@@ -854,14 +856,16 @@ static HRESULT STDMETHODCALLTYPE hReset(IDirect3DDevice9* d, D3DPRESENT_PARAMETE
     return hr;
 }
 
-static bool PatchVtable(int idx, void* fn)
+static bool PatchVtable(void* obj, int idx, void* fn, void*& orig)
 {
-    void** vt = *(void***)g_dev;
+    void** vt = *(void***)obj;
     DWORD old; if (!VirtualProtect(&vt[idx], 4, PAGE_READWRITE, &old)) return false;
-    g_vtblOrig[idx] = vt[idx]; vt[idx] = fn; VirtualProtect(&vt[idx], 4, old, &old);
+    orig = vt[idx]; vt[idx] = fn; VirtualProtect(&vt[idx], 4, old, &old);
     return true;
 }
 
+static std::string g_routePath;
+static bool HookPresent(IDirect3DDevice9*);
 static bool EnsureDevice()
 {
     if (g_dev) return true;
@@ -869,7 +873,7 @@ static bool EnsureDevice()
     if (!d || IsBadReadPtr(d, 4)) return false;
     g_dev = d;
     { IDirect3DSurface9* bb = nullptr; D3DSURFACE_DESC bd = {}; if (SUCCEEDED(d->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb) { bb->GetDesc(&bd); bb->Release(); if (bd.Height) g_aspect = (float)bd.Width / bd.Height; } }
-    bool ok = PatchVtable(82, (void*)&hDIP) && PatchVtable(16, (void*)&hReset);
+    bool ok = PatchVtable(d, 82, (void*)&hDIP, g_vtblOrig[82]) && PatchVtable(d, 16, (void*)&hReset, g_vtblOrig[16]) && (g_routePath.empty() || HookPresent(d));
     Log("device %p hooks %s", d, ok ? "ok" : "FAILED");
     return ok;
 }
@@ -1160,7 +1164,7 @@ static void RunGroups(Packet* pk, int bucket)
         for (int k = 0; k < 4 && k < (int)unknown.size(); k++) {
             int m = unknown[(rr++) % unknown.size()];
             int dir = g_goodDir >= 0 ? g_goodDir : (g_mtries[m] % 6);
-            int draws = SampleAttempt(m, dir, bucket);
+            int draws = SampleAttempt(m, dir, bucket, g_goodDist);
             if (draws == -2) { static uint8_t noList[kMaxModels]; g_mstate[m] = 2; g_failFrame[m] = (LONG)g_renderFrame - 1740;      // the list appears once the model has streamed in: try again after ~60 frames (cheap, nothing is drawn)
                  if (noList[m] < 255) noList[m]++; if (noList[m] <= 3) Log("model %d (%s): drawable has no mesh list -> staying on game entities", m, g_mname[m]); continue; }
             if (g_batch.failedDips && draws > 0) draws = 0;      // a model is only confirmed when ALL its meshes instance cleanly
@@ -1352,12 +1356,16 @@ static void RegenerateCoveredTriangles()
         for (auto& e : todo) { ((void(__fastcall*)(void*))A(G.TriRelease))((void*)e.first); *(uint16_t*)(e.second.first + e.second.second * 2) = 0; }
     }
 }
+static void RegenerateAllPlants()
+{
+    ((void(__cdecl*)())A(G.ResetAll))();      // release every plant triangle (as the game does on teleports): everything regenerates
+    ForgetAllTriangles();
+}
 static void ApplyModeRequest()
 {
     if (g_modeReq != g_mode) {
         g_mode = g_modeReq;
-        ((void(__cdecl*)())A(G.ResetAll))();      // release every plant triangle (as the game does on teleports): everything regenerates under the new mode
-        ForgetAllTriangles();
+        RegenerateAllPlants();
         Log("[mode] %s", kModeName[g_mode]);
         HANDLE h = CreateThread(NULL, 0, BeepThread, (LPVOID)(intptr_t)(g_mode + 1), 0, NULL); if (h) CloseHandle(h);
     }
@@ -1393,6 +1401,212 @@ static void RetryFailedModels()
         if (now - lastRetry > 500) { lastRetry = now; for (int m = 0; m < kMaxModels; m++) if (g_mstate[m] == 2 && (LONG)g_renderFrame - g_failFrame[m] > 1800) { g_mstate[m] = 0; g_mtries[m] = 0; } }
     }
 }
+// ---------------------------------------------------------------- test route (TestRoute=, for tests/smoke-test.ps1)
+// Walks the player through the points of a route file, holds a fixed time of day and weather, turns the camera and saves a
+// screenshot of each view. It drives the game through its script commands (natives): the game registers each one as
+// "push handler; push hash; call register", the same in every supported version, so a pattern finds the handlers.
+struct NativeCtx { void* ret; int argc; const uint32_t* args; };
+typedef void(__cdecl* NativeFn)(NativeCtx*);
+static struct {
+    NativeFn getPlayerId, toPlayerIndex, getPlayerChar, isPlaying, screenFadedIn, setCoords, setHeading, getCoords, getHeading, freeze, visible,
+             setControl, invincible, maxWanted, clearWanted, loadScene, requestCollision, clearArea, forceTime, forceWeather, forceWind,
+             carDensity, pedDensity, hud, radar, clearHelp, createCam, camPropagate, camActive, scriptedCams, camPos, camRot;
+} N;
+static void __cdecl hIsPlaying(NativeCtx*);
+static bool ResolveNatives()
+{
+    const struct { NativeFn* fn; uint32_t hash; } list[] = {      // hashes as the game's scripts use them
+        { &N.getPlayerId, 0x62E319C6 }, { &N.toPlayerIndex, 0x5996315E }, { &N.getPlayerChar, 0x511454A9 }, { &N.isPlaying, 0x08274BA4 },
+        { &N.screenFadedIn, 0x5E0713B2 }, { &N.setCoords, 0x57C758F0 }, { &N.setHeading, 0x46B5523B }, { &N.getCoords, 0x2B5C06E6 },
+        { &N.getHeading, 0x057A3AC7 }, { &N.freeze, 0x20266A86 }, { &N.visible, 0x04CF0105 }, { &N.setControl, 0x1A6203EA }, { &N.invincible, 0x7E9E02E1 },
+        { &N.maxWanted, 0x5D622498 }, { &N.clearWanted, 0x205622AC }, { &N.loadScene, 0x39F62BFB }, { &N.requestCollision, 0x12ED0BC9 },
+        { &N.clearArea, 0x27722942 }, { &N.forceTime, 0x0B9B5070 }, { &N.forceWeather, 0x63737D31 }, { &N.forceWind, 0x310E75C9 },
+        { &N.carDensity, 0x0AA73A12 }, { &N.pedDensity, 0x540F2DF7 }, { &N.hud, 0x52632919 }, { &N.radar, 0x17920FA7 },
+        { &N.clearHelp, 0x07244253 }, { &N.createCam, 0x694A0DC1 }, { &N.camPropagate, 0x44414E60 }, { &N.camActive, 0x43E42686 }, { &N.scriptedCams, 0x3EBE11B9 },
+        { &N.camPos, 0x152F6314 }, { &N.camRot, 0x746744D1 },
+    };
+    bool ok = true; NativeFn* regIsPlaying = nullptr;
+    for (const auto& e : list) {
+        char pat[48]; const uint32_t h = e.hash;
+        snprintf(pat, sizeof pat, "68 ? ? ? ? 68 %02X %02X %02X %02X E8", h & 0xFF, (h >> 8) & 0xFF, (h >> 16) & 0xFF, h >> 24);
+        std::vector<uintptr_t> hit = ScanModule(pat, 2);
+        if (hit.size() != 1) { Log("[test] script command %08x %s", h, hit.empty() ? "not found" : "ambiguous"); ok = false; continue; }
+        *e.fn = *(NativeFn*)(hit[0] + 1);
+        if (e.fn == &N.isPlaying) regIsPlaying = (NativeFn*)(hit[0] + 1);
+    }
+    // the route runs inside IS_PLAYER_PLAYING, which the game's scripts call all the time: commands that remove or stream objects are
+    // only safe while scripts run (from the render list build they crash the render thread). The game has not registered it yet.
+    DWORD old; if (!ok || !VirtualProtect(regIsPlaying, 4, PAGE_EXECUTE_READWRITE, &old)) return false;
+    *regIsPlaying = &hIsPlaying; VirtualProtect(regIsPlaying, 4, old, &old);
+    return true;
+}
+static uint32_t NativeArg(float v) { uint32_t u; memcpy(&u, &v, 4); return u; }
+template <class T> static uint32_t NativeArg(T v) { return (uint32_t)(uintptr_t)v; }      // int, bool, pointer
+template <class... T> static uint32_t Native(NativeFn fn, T... a)
+{
+    uint32_t args[sizeof...(T) + 1] = { NativeArg(a)... }, ret = 0;
+    NativeCtx c = { &ret, (int)sizeof...(T), args };
+    fn(&c);
+    return ret;
+}
+
+struct RoutePoint { std::string name; float x, y, z, heading; };
+static std::vector<RoutePoint> g_route;
+static std::string g_shotDir;
+static void LoadRoute()
+{
+    g_route.clear();
+    FILE* f = fopen(g_routePath.c_str(), "r"); if (!f) { Log("[test] route %s not found", g_routePath.c_str()); return; }
+    char line[256];
+    while (fgets(line, sizeof line, f)) {
+        char name[64]; RoutePoint p;
+        if (line[0] == '#' || sscanf(line, "%63s %f %f %f %f", name, &p.x, &p.y, &p.z, &p.heading) != 5) continue;
+        p.name = name; g_route.push_back(p);
+    }
+    fclose(f);
+    Log("[test] route %s: %zu points", g_routePath.c_str(), g_route.size());
+}
+
+// screenshots: the update thread asks, the render thread copies the back buffer at Present, a worker writes the file
+static std::string g_shotFile;
+static volatile LONG g_shotState = 0;      // 0 idle, 1 requested, 2 taken
+struct ShotJob { std::string path; std::vector<uint8_t> bgr; UINT w, h; };
+static DWORD WINAPI WriteShot(LPVOID p)
+{
+    ShotJob* j = (ShotJob*)p;
+    const UINT row = (j->w * 3 + 3) & ~3u;
+    BITMAPFILEHEADER fh = {}; BITMAPINFOHEADER ih = {};
+    fh.bfType = 0x4D42; fh.bfOffBits = sizeof fh + sizeof ih; fh.bfSize = fh.bfOffBits + row * j->h;
+    ih.biSize = sizeof ih; ih.biWidth = j->w; ih.biHeight = -(LONG)j->h; ih.biPlanes = 1; ih.biBitCount = 24;      // top-down rows
+    if (FILE* f = fopen(j->path.c_str(), "wb")) {
+        fwrite(&fh, sizeof fh, 1, f); fwrite(&ih, sizeof ih, 1, f);
+        const uint8_t pad[3] = {};
+        for (UINT y = 0; y < j->h; y++) { fwrite(&j->bgr[y * j->w * 3], 1, j->w * 3, f); fwrite(pad, 1, row - j->w * 3, f); }
+        fclose(f);
+    }
+    delete j;
+    return 0;
+}
+static void CaptureBackBuffer(IDirect3DDevice9* d)      // half size (2x2 average), 24-bit BMP
+{
+    IDirect3DSurface9 *bb = nullptr, *sys = nullptr; D3DSURFACE_DESC ds = {}; D3DLOCKED_RECT lr = {};
+    if (FAILED(d->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb) { Log("[test] no back buffer"); return; }
+    bb->GetDesc(&ds);
+    if (ds.Format != D3DFMT_X8R8G8B8 && ds.Format != D3DFMT_A8R8G8B8) Log("[test] back buffer format %d is not supported for screenshots", (int)ds.Format);
+    else if (SUCCEEDED(d->CreateOffscreenPlainSurface(ds.Width, ds.Height, ds.Format, D3DPOOL_SYSTEMMEM, &sys, nullptr)) &&
+             SUCCEEDED(d->GetRenderTargetData(bb, sys)) && SUCCEEDED(sys->LockRect(&lr, nullptr, D3DLOCK_READONLY))) {
+        ShotJob* j = new ShotJob{ g_shotFile, {}, ds.Width / 2, ds.Height / 2 };
+        j->bgr.resize((size_t)j->w * j->h * 3);
+        for (UINT y = 0; y < j->h; y++) {
+            const uint8_t* r0 = (const uint8_t*)lr.pBits + (size_t)(2 * y) * lr.Pitch; const uint8_t* r1 = r0 + lr.Pitch;
+            uint8_t* o = &j->bgr[(size_t)y * j->w * 3];
+            for (UINT x = 0; x < j->w; x++, o += 3)
+                for (int c = 0; c < 3; c++) o[c] = (uint8_t)((r0[8 * x + c] + r0[8 * x + 4 + c] + r1[8 * x + c] + r1[8 * x + 4 + c] + 2) / 4);
+        }
+        sys->UnlockRect();
+        HANDLE h = CreateThread(NULL, 0, WriteShot, j, 0, NULL); if (h) CloseHandle(h); else delete j;
+    }
+    else Log("[test] could not read the back buffer");
+    if (sys) sys->Release();
+    bb->Release();
+}
+// the game presents through the swap chain, not through the device
+typedef HRESULT(STDMETHODCALLTYPE* Present_t)(IDirect3DSwapChain9*, const RECT*, const RECT*, HWND, const RGNDATA*, DWORD);
+static void* g_origPresent;
+static HRESULT STDMETHODCALLTYPE hPresent(IDirect3DSwapChain9* sc, const RECT* src, const RECT* dst, HWND wnd, const RGNDATA* dirty, DWORD flags)
+{
+    if (g_shotState == 1) { CaptureBackBuffer(g_dev); InterlockedExchange(&g_shotState, 2); }
+    return ((Present_t)g_origPresent)(sc, src, dst, wnd, dirty, flags);
+}
+static bool HookPresent(IDirect3DDevice9* d)
+{
+    IDirect3DSwapChain9* sc = nullptr; if (FAILED(d->GetSwapChain(0, &sc)) || !sc) return false;
+    bool ok = PatchVtable(sc, 3, (void*)&hPresent, g_origPresent);
+    sc->Release();
+    return ok;
+}
+
+static volatile LONG g_lastInst = 0;      // instances in the last frame packet
+// The route, one step per frame.
+static void TestTick()
+{
+    static bool setup = false; static uint32_t cam = 0; static size_t point = 0; static int view = -1, remakes = 0, frames = 0;
+    static DWORD stepAt = 0, playingSince = 0; static LONG suppressed0 = 0, entities0 = 0;
+    static const float kViews[5][2] = { { 0, 0 }, { 90, 0 }, { 180, 0 }, { 270, 0 }, { 0, -50 } };      // camera heading from the player's, pitch (degrees)
+    const DWORD now = GetTickCount();
+    static DWORD firstFrame = 0; if (!firstFrame) firstFrame = now;
+    if (now - firstFrame < 10000) return;      // the player commands read the player's data without checking it exists: wait until the world has been drawn for a while
+    const uint32_t player = Native(N.toPlayerIndex, Native(N.getPlayerId));
+    uint32_t ped = 0; Native(N.getPlayerChar, player, &ped);
+
+    if (cfg.testRecordKey) {      // record the player's spot as a route point
+        static bool down = false;
+        if (KeyPressed(cfg.testRecordKey, down)) {
+            float x = 0, y = 0, z = 0, h = 0; Native(N.getCoords, ped, &x, &y, &z); Native(N.getHeading, ped, &h);
+            if (FILE* f = fopen(g_routePath.c_str(), "a")) { fprintf(f, "point%zu %.2f %.2f %.2f %.1f\n", g_route.size() + 1, x, y, z, h); fclose(f); }
+            g_route.push_back({ "point", x, y, z, h });
+            Log("[test] recorded %.2f %.2f %.2f heading %.1f", x, y, z, h);
+            HANDLE th = CreateThread(NULL, 0, ToneThread, (LPVOID)(intptr_t)1000, 0, NULL); if (th) CloseHandle(th);
+        }
+    }
+    if (!cfg.testRun || point > g_route.size()) return;
+    if (!Native(N.isPlaying, player) || !Native(N.screenFadedIn)) { playingSince = 0; return; }
+    if (!playingSince) playingSince = now;
+    if (now - playingSince < 5000) return;      // let the loaded save settle
+    if (!setup) {
+        setup = true; Log("[test] start: %zu points, hour %d, weather %d", g_route.size(), cfg.testHour, cfg.testWeather);
+        CreateDirectoryA(g_shotDir.c_str(), nullptr);
+        Native(N.createCam, 14, &cam); Native(N.camPropagate, cam, true); Native(N.camActive, cam, true); Native(N.scriptedCams, true, true);      // 14 = scripted camera
+    }
+    Native(N.forceTime, cfg.testHour, 0); Native(N.forceWeather, cfg.testWeather); Native(N.forceWind, 0.f);      // every frame: scripts may change them
+    Native(N.carDensity, 0.f); Native(N.pedDensity, 0.f); Native(N.hud, false); Native(N.radar, false); Native(N.visible, ped, false);
+    Native(N.setControl, player, false); Native(N.invincible, player, true); Native(N.maxWanted, 0); Native(N.clearWanted, player); Native(N.clearHelp);
+    if (point == g_route.size()) { Log("[test] done"); point++; return; }
+
+    const RoutePoint& p = g_route[point];
+    auto waited = [&](DWORD ms) { return now - stepAt >= ms && frames >= 30; };      // frames too: the game can freeze for seconds while it loads
+    frames++;
+    if (view < 0) {      // arrive at the point
+        if (!stepAt) {
+            Native(N.freeze, ped, false); Native(N.clearArea, p.x, p.y, p.z, 80.f, true); Native(N.requestCollision, p.x, p.y, p.z);
+            Native(N.setCoords, ped, p.x, p.y, p.z); Native(N.setHeading, ped, p.heading); Native(N.loadScene, p.x, p.y, p.z);
+            Native(N.freeze, ped, true);
+            stepAt = GetTickCount(); frames = 0; remakes = 0; Log("[test] at %s (%.1f %.1f %.1f)", p.name.c_str(), p.x, p.y, p.z);      // loading the scene took a while
+            return;
+        }
+        Native(N.camPos, cam, p.x, p.y, p.z + 1.8f); Native(N.camRot, cam, kViews[0][1], 0.f, p.heading + kViews[0][0]);      // above the player's head: another mod may keep the player visible
+        // Plants made before their models streamed in stay game entities, and streaming takes from 1 to 15 seconds: make all plants
+        // again (giving the models that failed meanwhile another chance) until nearly all of them are instances (1 in 32 never is).
+        if (!waited((DWORD)(cfg.testSettle * 500))) return;
+        const LONG entities = g_candEntities - entities0, made = entities + g_candSuppressed - suppressed0;
+        if (remakes == 0 || (remakes < 6 && entities > made / 20)) {
+            if (remakes++) Log("[test] %ld of %ld plants are still game entities: making them again", (long)entities, (long)made);
+            for (uint8_t& st : g_mstate) if (st == 2) st = 0;
+            suppressed0 = g_candSuppressed; entities0 = g_candEntities; stepAt = now; frames = 0;
+            RegenerateAllPlants();
+            return;
+        }
+        view = 0; stepAt = now; frames = 0;
+    }
+    Native(N.camRot, cam, kViews[view][1], 0.f, p.heading + kViews[view][0]);
+    if (g_shotState == 0 && waited(1500)) {
+        char file[MAX_PATH]; snprintf(file, sizeof file, "%s\\%s_%d.bmp", g_shotDir.c_str(), p.name.c_str(), view);
+        g_shotFile = file; InterlockedExchange(&g_shotState, 1);
+    }
+    if (g_shotState == 2) {
+        Log("[test] shot %s view %d instances=%ld", p.name.c_str(), view, (long)g_lastInst);
+        InterlockedExchange(&g_shotState, 0); stepAt = now; frames = 0;
+        if (++view == 5) { view = -1; stepAt = 0; point++; }
+    }
+}
+
+static void __cdecl hIsPlaying(NativeCtx* c)
+{
+    static LONG frame = 0;
+    if (g_frameNo != frame) { frame = g_frameNo; TestTick(); }
+    N.isPlaying(c);
+}
+
 static void __fastcall hGBuild(void* self)
 {
     PollHotkeys();
@@ -1408,6 +1622,7 @@ static void __fastcall hGBuild(void* self)
     ApplyRadiusMultiplier();
     Packet& pk = g_packets[f & 3];
     BuildPacket(pk);
+    g_lastInst = (LONG)(pk.data.size() / 16);
     if (cfg.profile) { LONGLONG t2 = Qpc(); InterlockedExchangeAdd64(&g_tGameList, t1 - t0); InterlockedExchangeAdd64(&g_tPacket, t2 - t1); InterlockedIncrement(&g_nUpd); }
     LogDebugStats(pk, f);
     RetryFailedModels();
@@ -1731,6 +1946,12 @@ static void LoadConfig(const std::string& iniPath, const std::string& modDir)
     cfg.frustumCull = ini.Int("FrustumCull", cfg.frustumCull);
     cfg.cullKey = ini.KeyCode("CullKey");
     cfg.toggleKey = ini.KeyCode("ToggleKey");
+    char route[MAX_PATH]; GetPrivateProfileStringA("Main", "TestRoute", cfg.testRoute.c_str(), route, sizeof route, iniPath.c_str()); cfg.testRoute = route;
+    cfg.testRun = ini.Int("TestRun", cfg.testRun);
+    cfg.testRecordKey = ini.KeyCode("TestRecordKey");
+    cfg.testHour = ini.Int("TestHour", cfg.testHour);
+    cfg.testWeather = ini.Int("TestWeather", cfg.testWeather);
+    cfg.testSettle = ini.Float("TestSettle", cfg.testSettle);
 }
 
 // Which executable is this? Fills G; false (and logged) when the build is not supported.
@@ -1779,11 +2000,14 @@ static DWORD WINAPI InitThread(LPVOID)
     std::string ini = modDir + "\\ProperGrass.ini";
     AddVectoredExceptionHandler(1, VehLog);
     LoadConfig(ini, modDir);
+    if (!cfg.testRoute.empty()) { g_routePath = modDir + "\\" + cfg.testRoute; g_shotDir = modDir + "\\ProperGrass.shots"; LoadRoute(); }
     QueryPerformanceFrequency(&g_qpf);
     Log("ProperGrass " PROPERGRASS_VERSION " starting (enabled=%d tri=%d maxInst=%d density=%.2f radius=%.2f scale=%.2f slope=%.2f)", cfg.enabled, cfg.triCapacity, cfg.maxInstances, cfg.densityMul, cfg.radiusMul, cfg.plantScale, cfg.slopeAlign);
     if (!cfg.enabled) return 0;
 
     if (!DetectVersion()) return 0;
+    // the script commands are looked up now: later in the game, reading the Complete Edition's code pages disturbs its protection (crash)
+    if (!g_routePath.empty()) Log(ResolveNatives() ? "[test] script commands found" : "[test] disabled");
     LoadMaterialNames(dir + "\\common\\data\\materials\\materials.dat");
     ParseProcedural((dir + "\\common\\data\\materials\\procedural.dat").c_str());
     if (!g_itemsValid) return 0;

@@ -167,6 +167,7 @@ static void TestReleaseIniMatchesDefaults()
     SAME(enabled); SAME(triCapacity); SAME(maxInstances); SAME(debug); SAME(grassTag); SAME(profile); SAME(toggleKey); SAME(frustumCull);
     SAME(cullKey); SAME(grassMaterialFix); SAME(dumpProcedural); SAME(instanceProps); SAME(drawDistance); SAME(densityMul); SAME(radiusMul);
     SAME(plantScale); SAME(slopeAlign); SAME(normalTilt); SAME(edgeMargin); SAME(edgeSoft); SAME(fadeWidth); SAME(grassMaterials);
+    SAME(testRoute); SAME(testRun); SAME(testRecordKey); SAME(testHour); SAME(testWeather); SAME(testSettle);
 #undef SAME
     cfg = kDefaults;
 }
@@ -184,8 +185,8 @@ static void TestConfigLimits()
 }
 
 // ---------------------------------------------------------------- executable detection (needs the game's executables)
-// Maps an executable the way Windows loads it, at its preferred base 0x400000 (this test is linked elsewhere, so that
-// range is free), then runs the plugin's own version detection on it.
+// Maps an executable the way Windows loads it with ASLR (any free address, relocations applied: Windows puts this process's
+// own stack at 0x400000), then runs the plugin's own version detection on it.
 static bool MapImage(const char* path, std::vector<uint8_t>& file)
 {
     FILE* f = fopen(path, "rb"); if (!f) { printf("  cannot open %s\n", path); return false; }
@@ -195,13 +196,21 @@ static bool MapImage(const char* path, std::vector<uint8_t>& file)
     const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)file.data();
     const IMAGE_NT_HEADERS32* nt = (const IMAGE_NT_HEADERS32*)(file.data() + dos->e_lfanew);
     if (dos->e_magic != IMAGE_DOS_SIGNATURE || nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.ImageBase != 0x400000) { printf("  not a 32-bit executable for base 0x400000\n"); return false; }
-    uint8_t* img = (uint8_t*)VirtualAlloc((void*)0x400000, nt->OptionalHeader.SizeOfImage, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    if (img != (uint8_t*)0x400000) { printf("  address 0x400000 is not free in the test process\n"); return false; }
+    uint8_t* img = (uint8_t*)VirtualAlloc(nullptr, nt->OptionalHeader.SizeOfImage, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!img) { printf("  no memory to map the executable\n"); return false; }
     memcpy(img, file.data(), nt->OptionalHeader.SizeOfHeaders);
     const IMAGE_SECTION_HEADER* s = IMAGE_FIRST_SECTION(nt);
     for (int i = 0; i < nt->FileHeader.NumberOfSections; i++)
         if (s[i].SizeOfRawData) memcpy(img + s[i].VirtualAddress, file.data() + s[i].PointerToRawData, std::min(s[i].SizeOfRawData, s[i].Misc.VirtualSize ? s[i].Misc.VirtualSize : s[i].SizeOfRawData));
-    g_base = 0x400000;
+    const IMAGE_DATA_DIRECTORY& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC];
+    for (DWORD at = 0; at < dir.Size;) {
+        const IMAGE_BASE_RELOCATION* b = (const IMAGE_BASE_RELOCATION*)(img + dir.VirtualAddress + at); if (!b->SizeOfBlock) break;
+        const WORD* e = (const WORD*)(b + 1);
+        for (size_t n = (b->SizeOfBlock - sizeof *b) / 2; n--; e++)
+            if (*e >> 12 == IMAGE_REL_BASED_HIGHLOW) *(uint32_t*)(img + b->VirtualAddress + (*e & 0xFFF)) += (uint32_t)(uintptr_t)img - 0x400000;
+        at += b->SizeOfBlock;
+    }
+    g_base = (uintptr_t)img;
     return true;
 }
 static bool TestExecutable(const char* path)
@@ -212,11 +221,13 @@ static bool TestExecutable(const char* path)
     g_log = stdout; G = GameAddrs();
     bool ok = DetectVersion();
     if (ok && !strcmp(G.name, kCE.name)) {          // the known 1.2.0.59: the patterns must find exactly the table addresses
-        GameAddrs pr; ok = ResolveCEPatterns(pr) && CompareToTable(pr, kCE) == 0;
+        // D3DDevicePtr is the exception: its code lies in the part that is encrypted on disk (the plugin's self-test checks it in the game)
+        for (const Sig& sg : kCESigs) ok = ok && (ScanModule(sg.pat).size() == 1 || !strcmp(sg.name, "D3DDevicePtr"));
+        GameAddrs pr; ResolveCEPatterns(pr); ok = ok && CompareToTable(pr, kCE) == 0;
         if (!ok) printf("  the byte patterns do not resolve to the 1.2.0.59 table\n");
     }
     g_log = nullptr;
-    VirtualFree((void*)0x400000, 0, MEM_RELEASE);
+    VirtualFree((void*)g_base, 0, MEM_RELEASE);
     printf("== %s: %s\n", path, ok ? "supported" : "NOT SUPPORTED (if this is a supported version, its code may be encrypted on disk)");
     return ok;
 }

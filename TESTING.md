@@ -13,7 +13,19 @@
   running for a minute with no exception inside the mod. The original `.asi` and INI are put back afterwards
   (`-KeepBuild` leaves the build installed). Turn on Skip Menu (FusionFix or ZolikaPatch) so the game loads a save by itself.
 
-      powershell -ExecutionPolicy Bypass -File tests\smoke-test.ps1 -Asi build\GTAIV.ProperGrass.asi -GameDir "<game folder>", "<another>"
+      powershell -ExecutionPolicy Bypass -File tests\smoke-test.ps1 -Asi build\GTAIV.ProperGrass.asi -GameDir "<game folder>;<another>"
+
+- **Route with screenshots**: add `-Route tests\route.txt`. The mod (INI `TestRoute`/`TestRun`, set by the script) takes the
+  player to every point of the route at noon, clear weather, no traffic, waits `TestSettle` seconds and saves five views
+  (four directions and one looking down) as half-size BMPs. The script compares them with `tests\shots\<install>\baseline`:
+  a view fails when the image differs by more than `-MaxDiff` percent (a `.diff.png` shows where) or the number of plants by
+  more than `-MaxInstDiff` percent. The first run, or any run with `-UpdateBaseline`, is stored as the baseline: look at those
+  screenshots before trusting them. To record new points: `TestRoute=ProperGrass.route.txt` and `TestRecordKey=0x79` (F10)
+  in the INI, stand at the spot and press the key.
+- The script starts a Steam install through Steam, and starts the game again when it crashes before the mod is loaded (the
+  Complete Edition does that now and then). If the route stops moving for 45 seconds it closes the game and reports where.
+  List the Complete Edition last: with the route on, 1.0.8.0 crashed at start-up whenever it ran right after it (cause unknown;
+  not seen without the route).
 
 ## Release checklist
 

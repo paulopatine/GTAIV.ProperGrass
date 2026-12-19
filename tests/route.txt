@@ -1,0 +1,14 @@
+# Test route for tests\smoke-test.ps1 -Route tests\route.txt
+# One point per line: name x y z heading  (world coordinates in metres, heading in degrees; names without spaces)
+#
+# To record points: in ProperGrass.ini set TestRoute=ProperGrass.route.txt and TestRecordKey=0x79 (F10), keep TestRun=0,
+# play, stand at each spot and press the key: a line "pointN x y z heading" is added to ProperGrass.route.txt next to the
+# plugin (with a short beep). Rename the points and copy the lines here.
+#
+# Places worth covering: Firefly Island, Meadows Park, Middle Park, the Munsee Ave ramp (~1040, 215), the ramp at
+# ~1769, 896, Dukes Expressway, a grass slope, a park seen from above.
+
+point1  -127.48  752.65 14.52  64.4
+point2  1428.14 -455.57 15.09 143.8
+point3  1598.46  939.56 16.07 122.0
+point4 -1290.57 1800.04 18.75 124.2
