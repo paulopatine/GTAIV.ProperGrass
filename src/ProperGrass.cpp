@@ -1085,6 +1085,7 @@ static bool DrawableDrawable(int model)
     if (memcmp((void*)fn, wrapCE, sizeof wrapCE) == 0 || memcmp((void*)fn, wrap1080, sizeof wrap1080) == 0) return Rd(d + 0x40, &lst) && lst != 0;
     return true;      // another drawable class: nothing known to check
 }
+static const float kSampleDists[5] = { 4.0f, 2.5f, 1.5f, 7.0f, 10.0f };
 static int SampleAttempt(int model, int dirChoice, int bucket, float dist = 4.0f)
 {
     if (model < 0 || model >= kMaxModels) return 0;
@@ -1169,8 +1170,8 @@ static void RunGroups(Packet* pk, int bucket)
         int order[6], n = 0; if (g_goodDir >= 0) order[n++] = g_goodDir; for (int c = 0; c < 6; c++) if (c != g_goodDir) order[n++] = c;
         int draws = 0;
         {   // the sample must sit where the game does not cull it: first try other distances along the calibrated direction (steep downward views cull the usual 4 m)
-            static const float dists[5] = { 4.0f, 2.5f, 1.5f, 7.0f, 10.0f }; float gd = g_goodDist;
-            for (int k = 0; k < 5 && draws <= 0; k++) { float d = k == 0 ? gd : dists[k - 1 < 0 ? 0 : k - 1]; if (k > 0 && d == gd) continue; draws = SampleAttempt(g.model, order[0], bucket, d); if (draws > 0) g_goodDist = d; }
+            float gd = g_goodDist;
+            for (int k = 0; k < 5 && draws <= 0; k++) { float d = k == 0 ? gd : kSampleDists[k - 1 < 0 ? 0 : k - 1]; if (k > 0 && d == gd) continue; draws = SampleAttempt(g.model, order[0], bucket, d); if (draws > 0) g_goodDist = d; }
         }
         for (int a = 0; a < n && draws <= 0; a++) { draws = SampleAttempt(g.model, order[a], bucket); if (draws > 0 && g_goodDir != order[a]) { g_goodDir = order[a]; g_goodDirPub = g_goodDir; Log("sample direction re-calibrated to %d", g_goodDir); } }
         if (draws > 0) NoteDraws(g.model, bit, draws);
@@ -1184,15 +1185,17 @@ static void RunGroups(Packet* pk, int bucket)
         if (!UploadInstances(g_zeroInst, 1)) return;
         for (int k = 0; k < 4 && k < (int)unknown.size(); k++) {
             int m = unknown[(rr++) % unknown.size()];
-            int dir = g_goodDir >= 0 ? g_goodDir : (g_mtries[m] % 6);
-            int draws = SampleAttempt(m, dir, bucket, g_goodDist);
+            const int n = g_mtries[m]; const bool calibrated = g_goodDir >= 0 && !(n & 1);      // every other try looks for another spot: the calibrated one is culled in some views
+            int dir = calibrated ? g_goodDir : (n >> 1) % 6;
+            int draws = SampleAttempt(m, dir, bucket, calibrated ? g_goodDist : kSampleDists[(n / 12) % 5]);
             if (draws == -2) {
                 if (!ModelResident(m)) continue;      // not streamed in yet
                 g_mtries[m] = 6000; g_failCount[m] = 2; draws = 0;      // loaded, but without a mesh list: it can never be instanced
             }
             if (g_batch.failedDips && draws > 0) draws = 0;      // a model is only confirmed when ALL its meshes instance cleanly
             if (draws > 0) { g_mstate[m] = 1; g_mtries[m] = 0; if (g_goodDir < 0) { g_goodDir = dir; g_goodDirPub = dir; } Log("model %d (%s): probe OK (bucket %d, dir %d) -> instancing enabled", m, g_mname[m], bucket, dir); }
-            else if (++g_mtries[m] > 6000) {uint8_t& failed = g_failCount[m]; if (ModelResident(m) && failed < 255) failed++; g_mstate[m] = 2; ReleaseFailedInstances(); g_failFrame[m] = failed >= 3 ? 0x7fffffff : (LONG)g_renderFrame;      // a loaded model that never draws in 3 full rounds stays on game entities for good
+            else if (++g_mtries[m] > (g_goodDir >= 0 && !g_failCount[m] ? 600 : 6000)) {      // its plants are hidden during the first round: keep that one short
+                uint8_t& failed = g_failCount[m]; if (ModelResident(m) && failed < 255) failed++; g_mstate[m] = 2; ReleaseFailedInstances(); g_failFrame[m] = failed >= 3 ? 0x7fffffff : (LONG)g_renderFrame;      // a loaded model that never draws in 3 full rounds stays on game entities for good
                 Log("model %d (%s): probe failed (draws=%d, tries=%d, resident=%d) -> staying on game entities%s", m, g_mname[m], draws, g_mtries[m], (int)ModelResident(m), failed >= 3 ? " for good" : ""); }
         }
     }
