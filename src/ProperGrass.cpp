@@ -426,6 +426,12 @@ static void StoreInstance(const void* tri, const Inst& in)
     for (int k = 0; k < 3; k++) { if (in.pos[k] < td.bmin[k]) td.bmin[k] = in.pos[k]; if (in.pos[k] > td.bmax[k]) td.bmax[k] = in.pos[k]; }
     g_seenModels.insert(in.model);
 }
+// Nothing near the camera asks the game to load this plant's model, so the plant would stay invisible: it has to be a game object.
+static const float kAskRange = 30.f;
+static uint8_t g_askWait[kMaxModels];      // seconds a model with a plant near the camera has not been loaded; at kAskWait its plants near the camera become game objects
+static const uint8_t kAskWait = 3;
+static bool NearCamera(const float* p) { const float* c = (const float*)A(G.CamPos); const float x = p[0] - c[0], y = p[1] - c[1], z = p[2] - c[2]; return x * x + y * y + z * z < kAskRange * kAskRange; }
+static bool HoldsUnloadedModel(const TriData& td) { for (const Inst& in : td.v) if (g_mstate[in.model] != 2 && g_askWait[in.model] >= kAskWait && NearCamera(in.pos) && !ModelResident(in.model)) return true; return false; }
 static bool HoldsFailedModel(const TriData& td) { for (const Inst& in : td.v) if (g_mstate[in.model] == 2) return true; return false; }
 static void hCandAddImpl(void* mgr, void* edx, const float* pos, const float* nrm, const void* item, const void* tri)
 {
@@ -446,7 +452,7 @@ static void hCandAddImpl(void* mgr, void* edx, const float* pos, const float* nr
             doSupp = (g_mstate[model] == 1 || !g_failCount[model]) && (InterlockedIncrement(&s_pass[model]) & 31) != 0;      // 1 in 32 stays a real game entity: keeps the model referenced/streamed in
             if (doSupp && !ModelResident(model)) {      // not streamed in yet: a game entity asks for it, the other plants appear once it is there
                 const DWORD now = GetTickCount();
-                if (now - s_asked[model] > 1000) { s_asked[model] = now; doSupp = false; }
+                if (now - s_asked[model] > 1000 || (g_askWait[model] >= kAskWait && NearCamera(pos))) { s_asked[model] = now; doSupp = false; }
             }
         }
         if (doSupp) {
@@ -1186,7 +1192,7 @@ static void RunGroups(Packet* pk, int bucket)
             }
             if (g_batch.failedDips && draws > 0) draws = 0;      // a model is only confirmed when ALL its meshes instance cleanly
             if (draws > 0) { g_mstate[m] = 1; g_mtries[m] = 0; if (g_goodDir < 0) { g_goodDir = dir; g_goodDirPub = dir; } Log("model %d (%s): probe OK (bucket %d, dir %d) -> instancing enabled", m, g_mname[m], bucket, dir); }
-            else if (++g_mtries[m] > 6000) { uint8_t& failed = g_failCount[m]; if (ModelResident(m) && failed < 255) failed++; g_mstate[m] = 2; ReleaseFailedInstances(); g_failFrame[m] = failed >= 3 ? 0x7fffffff : (LONG)g_renderFrame;      // a loaded model that never draws in 3 full rounds stays on game entities for good
+            else if (++g_mtries[m] > 6000) {uint8_t& failed = g_failCount[m]; if (ModelResident(m) && failed < 255) failed++; g_mstate[m] = 2; ReleaseFailedInstances(); g_failFrame[m] = failed >= 3 ? 0x7fffffff : (LONG)g_renderFrame;      // a loaded model that never draws in 3 full rounds stays on game entities for good
                 Log("model %d (%s): probe failed (draws=%d, tries=%d, resident=%d) -> staying on game entities%s", m, g_mname[m], draws, g_mtries[m], (int)ModelResident(m), failed >= 3 ? " for good" : ""); }
         }
     }
@@ -1351,6 +1357,28 @@ static void EvictFarCovers()
         }
     }
 }
+// Once per second, for each model that is not loaded: the triangle with its nearest plant is made again, now with game objects.
+static void AskForNearModels()
+{
+    static DWORD last = 0; const DWORD now = GetTickCount();
+    if (now - last < 1000) return;
+    last = now;
+    const float* cam = (const float*)A(G.CamPos);
+    std::unordered_map<int, std::pair<float, uintptr_t>> nearest;
+    std::lock_guard<std::mutex> l(g_instMx);
+    for (const auto& t : g_byTri) for (const Inst& in : t.second.v) {
+        if (g_mstate[in.model] == 2 || !NearCamera(in.pos)) continue;
+        const float x = in.pos[0] - cam[0], y = in.pos[1] - cam[1], d = x * x + y * y;
+        auto n = nearest.find(in.model);
+        if (n == nearest.end()) nearest[in.model] = { d, t.first };
+        else if (d < n->second.first) n->second = { d, t.first };
+    }
+    for (const auto& n : nearest) {
+        uint8_t& wait = g_askWait[n.first];
+        if (ModelResident(n.first)) wait = 0;
+        else if (wait >= kAskWait || ++wait >= kAskWait) g_releaseQ.insert(n.second.second);
+    }
+}
 static void RegenerateCoveredTriangles()
 {
     if (cfg.grassMaterialFix && g_mode != 1) {      // regenerate queued triangles the way the game's scan releases one: release it, then free its slot
@@ -1362,7 +1390,7 @@ static void RegenerateCoveredTriangles()
               const uintptr_t t = *it; it = g_releaseQ.erase(it);
               auto g = g_geom.find(t); if (g == g_geom.end() || !g->second.rec || !arr.Spawned(t)) continue;
               auto td = g_byTri.find(t);
-              bool cov = td != g_byTri.end() && HoldsFailedModel(td->second); const auto& e = g->second.ents; for (size_t k = 0; k + 2 < e.size() && !cov; k += 3) cov = CoveredAt(t, &e[k]);
+              bool cov = td != g_byTri.end() && (HoldsFailedModel(td->second) || HoldsUnloadedModel(td->second)); const auto& e = g->second.ents; for (size_t k = 0; k + 2 < e.size() && !cov; k += 3) cov = CoveredAt(t, &e[k]);
               if (!cov) continue;      // its game objects stand in the open: keep it
               if (IsBadReadPtr((const void*)(g->second.rec + 0x50), 4)) continue;
               const uintptr_t slots = *(const uintptr_t*)(g->second.rec + 0x50); if (!slots || IsBadReadPtr((const void*)(slots + g->second.slot * 2), 2)) continue;
@@ -1619,6 +1647,7 @@ static void __fastcall hGBuild(void* self)
 {
     PollHotkeys();
     EvictFarCovers();
+    AskForNearModels();
     RegenerateCoveredTriangles();
     ApplyModeRequest();
     LONGLONG t0 = cfg.profile ? Qpc() : 0;
