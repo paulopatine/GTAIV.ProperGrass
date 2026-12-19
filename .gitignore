@@ -3,3 +3,4 @@ build/
 *.log
 *.zip
 tests/shots/
+feedback/

@@ -38,3 +38,17 @@
 - [ ] 30-60 minute session: missions, cutscenes, interiors, loading a save
 - [ ] Look down, look at water, turn the camera quickly: no missing or translucent grass
 - [ ] `ProperGrass.log` has no errors
+
+## Without taking over the PC
+
+- **Windows Sandbox** (`tests\sandbox-test.ps1 [-Route] [-UpdateBaseline]`): runs the smoke test or the route inside a
+  Windows Sandbox. The installs are mapped read-only and mirrored inside (links to the big folders, copies of the game
+  folder's files, `plugins\` and small folders), so nothing is copied on the host and the host install is never changed.
+  DXVK and DLSS-IV stay out (Vulkan does not reach a Sandbox): the game runs on Microsoft's Direct3D 9 on the shared GPU.
+  The Complete Edition is left out (it needs Steam). `tests\sandbox-local.cpp` is built and put in the mirrors only: the game
+  refuses to start in the Sandbox's remote session. `-Overlay <folder in the repository>` tests another FusionFix build.
+  Results: `build\sandbox\result.txt`, `inside.log`; screenshots:
+  `tests\shots\sandbox`. Runtimes (DirectX June 2010, Visual C++) are downloaded once to `build\sandbox-cache`.
+- **Nightly** (`tests\nightly.ps1`): build, unit tests, the route on every install with DXVK and DLSS-IV, then the
+  Sandbox route. Report in `build\nightly\`. Scheduled by `tests\setup-test-machine.cmd` (run once: turns on Windows
+  Sandbox, needs administrator rights and a restart, and registers the task at 04:00, only when the PC is idle).

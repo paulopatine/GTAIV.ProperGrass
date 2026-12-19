@@ -198,7 +198,10 @@ function Test-Game([string]$dir) {
                 $start = Get-Date; $lastSeen = $start; $seen = $false; continue
             }
             if ($Route) {
-                if ($log -match '\[test\] done') { $r.Result = 'PASS'; break }
+                if ($log -match '\[test\] done') {
+                    if ($grassAt) { $r.Result = 'PASS' } else { $r.Note = 'the route ran without any plant (is there a save to load?)' }
+                    break
+                }
                 $n = @($log -match '\[test\]').Count; if ($n -ne $steps) { $steps = $n; $stepAt = $now }
                 if ($log -match '\[test\] at' -and ($now - $stepAt).TotalSeconds -ge 45) { $r.Note = 'the route stopped: ' + @($log -match '\[test\]')[-1]; break }
                 if (($now - $start).TotalSeconds -ge $TimeoutSec + 40 * $points) { $r.Note = 'the route did not finish in time'; break }
