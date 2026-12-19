@@ -49,6 +49,6 @@
   refuses to start in the Sandbox's remote session. `-Overlay <folder in the repository>` tests another FusionFix build.
   Results: `build\sandbox\result.txt`, `inside.log`; screenshots:
   `tests\shots\sandbox`. Runtimes (DirectX June 2010, Visual C++) are downloaded once to `build\sandbox-cache`.
-- **Nightly** (`tests\nightly.ps1`): build, unit tests, the route on every install with DXVK and DLSS-IV, then the
-  Sandbox route. Report in `build\nightly\`. Scheduled by `tests\setup-test-machine.cmd` (run once: turns on Windows
+- **Nightly** (`tests\nightly.ps1`): build, unit tests, the route on the Complete Edition, then the Sandbox
+  route of the other installs. Report in `build\nightly\`. Scheduled by `tests\setup-test-machine.cmd` (run once: turns on Windows
   Sandbox, needs administrator rights and a restart, and registers the task at 04:00, only when the PC is idle).
