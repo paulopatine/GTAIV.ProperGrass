@@ -1,6 +1,6 @@
 # Publishing a GitHub release sends its zip (the build that was tested in the game, not one made here) to Nexus Mods.
-# The tag is the version (1.3.1 or v1.3.1) and needs a section in CHANGELOG.md. Needs the secret NEXUSMODS_API_KEY and
-# the variable NEXUSMODS_FILE_ID (Files tab of the mod page, "Advanced").
+# The tag is the version (1.3.1 or v1.3.1) and needs a section in CHANGELOG.md. Needs the secret NEXUSMODS_API_KEY.
+# file_id and mod_id come from the Files tab of the mod page, "Advanced".
 # Do not re-run a run that uploaded the file: Nexus would get the version and the changelog twice.
 name: nexus
 on:
@@ -30,7 +30,7 @@ jobs:
       - uses: Nexus-Mods/upload-action@98532f7670c27cbecc78fae03fa3e278147827e2 # v1.0.0-beta.11
         with:
           api_key: ${{ secrets.NEXUSMODS_API_KEY }}
-          file_id: ${{ vars.NEXUSMODS_FILE_ID }}
+          file_id: '8252583'
           mod_id: '1086626727548'
           filename: ProperGrass-${{ steps.release.outputs.version }}.zip
           display_name: Proper Grass ${{ steps.release.outputs.version }}
