@@ -8,7 +8,7 @@
 # Places worth covering: Firefly Island, Meadows Park, Middle Park, the Munsee Ave ramp (~1040, 215), the ramp at
 # ~1769, 896, Dukes Expressway, a grass slope, a park seen from above.
 
-point1  -127.48  752.65 14.52  64.4
-point2  1428.14 -455.57 15.09 143.8
-point3  1598.46  939.56 16.07 122.0
-point4 -1290.57 1800.04 18.75 124.2
+middle_park       -127.48  752.65 14.52  64.4
+firefly_projects  1428.14 -455.57 15.09 143.8
+meadows_park      1598.46  939.56 16.07 122.0
+alderney         -1290.57 1800.04 18.75 124.2
