@@ -62,7 +62,7 @@ static uint8_t g_isProp[kMaxModels];      // model -> 1 when it comes from a lit
 // Game addresses per executable version. Filled by DetectVersion() once; all are virtual addresses for image base 0x400000.
 struct GameAddrs {
     const char* name = "";
-    bool v1080 = false;          // 1.0.8.0 (x87 build) vs 1.2.0.59 Complete Edition (SSE build)
+    bool v1080 = false;          // x87 builds (1.0.8.0, 1.0.7.0) vs the Complete Edition (SSE build)
     uintptr_t CandidateAdd, TriRelease, TriNew, TriBuild, TriCapImm, GBufferBuild, BoundGate, Reset, ResetAll, EntDraw;
     uintptr_t DcAppend, DcAlloc, DcEntityCtor, DcIdCounter;
     uintptr_t ItemTable, ItemCount, PlantMgr, ModelInfoTable, CamPos, D3DDevicePtr, DetailDist, AddRef;
@@ -113,6 +113,14 @@ static const GameAddrs k1080 = { "1.0.8.0", true,
     0x475920, 0x85E390, 0x8600D0, 0xF35058,
     0x1420EB0, 0x1420EAC, 0x16ABCD0, 0x122C168, 0x11CAEF0, 0x1745630, 0xF42920, 0xA3C360,
     0xC16770, 0,
+    0x53, 0x55, 0x55,
+    6, 6, 6, 5, 6, 5, 11, 6, 7 };
+// 1.0.7.0: same code as 1.0.8.0 at other addresses (found by matching the 1.0.8.0 functions byte for byte, addresses masked out).
+static const GameAddrs k1070 = { "1.0.7.0", true,
+    0x91DC60, 0x923460, 0x9237F0, 0x923AB0, 0x924BCC, 0xC2BF00, 0x922F40, 0x9241C0, 0x923A50, 0x7BFB40,
+    0x404E90, 0x7BDD80, 0x7BFAA0, 0xF1023C,
+    0x13D3638, 0x13D3634, 0x153FA80, 0x15F73B0, 0x11DC4E0, 0x188AB48, 0xF12F28, 0x98E460,
+    0x923570, 0,
     0x53, 0x55, 0x55,
     6, 6, 6, 5, 6, 5, 11, 6, 7 };
 static uintptr_t g_base;
@@ -2018,6 +2026,7 @@ static bool DetectVersion()
         Log("pattern self-test on 1.2.0.59: %s", !pok ? "some patterns were not found" : (bad == 0 ? "all patterns resolve to the table addresses" : "MISMATCH, see above"));
     }
     else if (readable(k1080) && matches(k1080)) { G = k1080; ok = true; }
+    else if (readable(k1070) && matches(k1070)) { G = k1070; ok = true; }
     else {      // another build of the Complete Edition (for example 1.2.0.43): find everything by pattern
         GameAddrs pr;
         if (ResolveCEPatterns(pr) && PatternBuildOk(pr)) { G = pr; G.name = "Complete Edition (found by patterns)"; ok = true; }
