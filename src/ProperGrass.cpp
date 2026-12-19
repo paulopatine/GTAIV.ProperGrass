@@ -26,7 +26,7 @@ static struct {
     int enabled = 1, triCapacity = 16384, maxInstances = 60000, debug = 0, grassTag = 0, profile = 0, toggleKey = 0, frustumCull = 1, cullKey = 0, grassMaterialFix = 1, dumpProcedural = 0, instanceProps = 1;
     float drawDistance = 0.f;      // 0 = use the game's plant radius
     float densityMul = 1.f, radiusMul = 1.5f, plantScale = 1.f, slopeAlign = 1.f;
-    float normalTilt = 0.f; float edgeMargin = 0.5f, edgeSoft = 1.0f, fadeWidth = 12.f;
+    float normalTilt = 0.f; float edgeMargin = 0.5f, edgeSoft = 1.0f, fadeWidth = 12.f; int fadeMode = 0;
     std::string testRoute;      // route file for tests/smoke-test.ps1 (empty = off)
     int testRun = 0, testRecordKey = 0, testHour = 12, testWeather = 0; float testSettle = 10.f;
     std::string grassMaterials = "GRASS@EXT_GRASS_DRYPLANTS_SHORT,SHORT_GRASS@EXT_GRASS_DRYPLANTS_SHORT,GRASS_PATCHY@EXT_GRASS_DRYPLANTS_SHORT,GRASS_LONG@EXT_GRASS_DRYPLANTS_LONG";
@@ -768,7 +768,7 @@ static std::unordered_map<IDirect3DVertexShader9*, VsPatch> g_vsCache;
 static std::unordered_map<IDirect3DVertexDeclaration9*, IDirect3DVertexDeclaration9*> g_declCache;
 
 static bool g_ownCtor;
-struct Batch { int bucket = -1; float dist = 0; float negT[4] = {0,0,0,0}; int failedDips = 0; int anyDip = 0; bool on = false; UINT count = 0; UINT byteOffset = 0; int model = -1; int draws = 0; bool failed = false; } g_batch;
+struct Batch { int bucket = -1; float dist = 0; float negT[4] = {0,0,0,0}; int failedDips = 0; int anyDip = 0; bool on = false; UINT count = 0; UINT byteOffset = 0; int model = -1; int draws = 0; bool failed = false; uint8_t alpha = 255; } g_batch;
 
 static IDirect3DVertexShader9* GetPatchedVS(IDirect3DVertexShader9* vs)
 {
@@ -858,7 +858,10 @@ static HRESULT STDMETHODCALLTYPE hDIP(IDirect3DDevice9* d, D3DPRIMITIVETYPE pt, 
         d->SetStreamSourceFreq(0, D3DSTREAMSOURCE_INDEXEDDATA | g_batch.count);
         d->SetStreamSource(1, g_instVB, g_batch.byteOffset, 64);
         d->SetStreamSourceFreq(1, D3DSTREAMSOURCE_INSTANCEDATA | 1u);
+        float c207[4] = { 0, 0, 0, 0 }; const bool faded = g_batch.alpha != 255;      // FadeMode=1: FusionFix's shaders squeeze the fade into its last quarter (a pop) unless c207.x is set; the game's own shaders do not use it
+        if (faded) { d->GetPixelShaderConstantF(207, c207, 1); const float linear[4] = { 1.f, c207[1], c207[2], c207[3] }; d->SetPixelShaderConstantF(207, linear, 1); }
         hr = orig(d, pt, bv, mi, nv, si, pc);
+        if (faded) d->SetPixelShaderConstantF(207, c207, 1);
         d->SetStreamSourceFreq(0, 1); d->SetStreamSourceFreq(1, 1);
         d->SetStreamSource(1, nullptr, 0, 0);
         d->SetVertexShader(vs); d->SetVertexDeclaration(decl);
@@ -909,7 +912,7 @@ static bool EnsureDevice()
 }
 
 // ---------------------------------------------------------------- frame packets
-struct Group { int model; uint32_t first; uint32_t count; };
+struct Group { int model; uint32_t first; uint32_t count; uint8_t alpha; };
 static int g_preCnt[kMaxModels]; static float g_fSum[kMaxModels];
 struct Packet { float samplePos[3] = {0,0,0}; std::vector<Group> groups; std::vector<float> data; };       // data: 16 floats / instance
 static Packet g_packets[4];
@@ -918,9 +921,11 @@ static volatile LONG g_frameNo = 0;
 static int g_logFrames = 0;
 static volatile LONG g_edAll = 0;
 
-struct BItem { const Inst* in; float f; };
+struct BItem { const Inst* in; float f; uint8_t alpha; };
+static const int kFadeSteps = 8;      // FadeMode=1: levels of the game's dithered LOD fade; every level of a model is a draw of its own
 static inline float Clamp01(float u) { return u < 0.f ? 0.f : (u > 1.f ? 1.f : u); }
 static inline float Smooth01(float u) { return u * u * (3.f - 2.f * u); }      // smoothstep of a value already in 0..1
+static inline uint8_t FadeAlpha(float fade) { return (uint8_t)((int)ceilf(fade * kFadeSteps) * 255 / kFadeSteps); }      // 0 = nothing to draw, 255 = opaque
 // View cone: a circular cone around the camera's forward axis that contains the whole screen (vertical FOV up to 70 deg,
 // current aspect ratio) with 15% spare for the one-frame lag; plants within `margin` of the cone are kept.
 struct ViewCone {
@@ -1004,12 +1009,15 @@ static void BuildPacket(Packet& pk)
             if (d2 > R2) continue;
             if (cull && cone.Excludes(dx, dy, in.pos[2] - cam[2], d2, 0.f)) continue;
             if (total >= (size_t)cfg.maxInstances) break;
-            float f = in.es;
-            if (fw > 0.5f) f *= Smooth01(Clamp01((R - sqrtf(d2)) / fw));
-            if (f <= 0.02f) continue;
+            float f = in.es; uint8_t alpha = 255;
+            if (fw > 0.5f) {
+                const float fade = Smooth01(Clamp01((R - sqrtf(d2)) / fw));
+                if (cfg.fadeMode == 1) alpha = FadeAlpha(fade); else f *= fade;
+            }
+            if (f <= 0.02f || !alpha) continue;
             if (bucket[in.model].empty()) used.push_back(in.model);
             g_fSum[in.model] += f;
-            bucket[in.model].push_back({ &in, f }); total++;
+            bucket[in.model].push_back({ &in, f, alpha }); total++;
         }
         ++it;
     }
@@ -1018,8 +1026,12 @@ static void BuildPacket(Packet& pk)
         const uint8_t* mi = *(const uint8_t**)A(G.ModelInfoTable + 4 * m);
         float minZ = mi ? *(const float*)(mi + 0x28) : 0.f;
         if (cfg.debug && g_logFrames < 3) Log("model %d: modelinfo=%p minZ=%.3f count=%zu", m, mi, minZ, b.size());
-        Group g{ m, (uint32_t)(pk.data.size() / 16), (uint32_t)b.size() };
+        if (cfg.fadeMode == 1) std::sort(b.begin(), b.end(), [](const BItem& x, const BItem& y) { return x.alpha > y.alpha; });
         size_t o = pk.data.size(); pk.data.resize(o + b.size() * 16);
+        for (size_t i = 0; i < b.size(); i++) {      // one group per model, or per model and fade level
+            if (i == 0 || b[i].alpha != b[i - 1].alpha) pk.groups.push_back({ m, (uint32_t)(o / 16 + i), 0, b[i].alpha });
+            pk.groups.back().count++;
+        }
         float* dst = &pk.data[o];
         for (const BItem& bi : b) {
             const Inst* in = bi.in; const float f = bi.f; const float* B = in->base;
@@ -1031,7 +1043,6 @@ static void BuildPacket(Packet& pk)
             dst += 16;
         }
         b.clear();
-        pk.groups.push_back(g);
     }
 }
 
@@ -1080,9 +1091,9 @@ static int g_goodDir = -1;               // (mirrored to g_goodDirPub) calibrate
 static float g_zeroInst[16] = {0};
 
 // Draws the sample entity of `model` (one attempt) with the instance buffer already uploaded; returns number of instanced draws.
-// b32 = entity alpha (LOD fade, sent to the shader as globalScalars.x) -> instanced grass is always fully opaque.
+// b32 = entity alpha (LOD fade, sent to the shader as globalScalars.x, which draws it dithered): opaque except for FadeMode=1.
 // b33 = second globalScalars component, copied from fully visible real vegetation commands.
-static uint8_t g_ambB32 = 255, g_ambB33 = 254;
+static uint8_t g_ambB33 = 254;
 static float g_goodDist = 4.0f; static long g_dbgAttempts = 0, g_dbgAnyDip = 0, g_dbgFailed = 0, g_dbgUploadFail = 0;
 // The game's drawable draw (vtable +0x20; one small wrapper per build, see the byte signatures below) walks the mesh list at drawable+0x40. A drawable
 // without that list (some props have no detail-level mesh list) makes the game read a null pointer. Returns false if the model would do that.
@@ -1117,12 +1128,12 @@ static int SampleAttempt(int model, int dirChoice, int bucket, float dist = 4.0f
     memcpy(m, kIdentity, sizeof m); m[12] = p[0]; m[13] = p[1]; m[14] = p[2];
     if (!sd->made) {
         g_ownCtor = true;
-        ((DcEntityCtor_t)A(G.DcEntityCtor))(sd->mem, nullptr, model, g_ambB32, g_ambB33, 0, m, bucket, 0);
+        ((DcEntityCtor_t)A(G.DcEntityCtor))(sd->mem, nullptr, model, g_batch.alpha, g_ambB33, 0, m, bucket, 0);
         g_ownCtor = false; sd->made = true;
     } else {
         memcpy(sd->mem + 0x20, &m[12], 12);
     }
-    sd->mem[0x35] = (uint8_t)bucket; sd->mem[0x32] = g_ambB32; sd->mem[0x33] = g_ambB33;
+    sd->mem[0x35] = (uint8_t)bucket; sd->mem[0x32] = g_batch.alpha; sd->mem[0x33] = g_ambB33;
     oEntDraw(sd->mem);
     g_batch.on = false;
     g_dbgAttempts++; g_dbgAnyDip += g_batch.anyDip; if (g_batch.failedDips) g_dbgFailed++;
@@ -1143,7 +1154,7 @@ static bool UploadInstances(const float* data, UINT count)
     if (FAILED(g_instVB->Lock(cursor, need, &p, flags)) || !p) return false;
     memcpy(p, data, need);
     g_instVB->Unlock();
-    g_batch.count = count; g_batch.byteOffset = cursor;
+    g_batch.count = count; g_batch.byteOffset = cursor; g_batch.alpha = 255;
     cursor += need;
     return true;
 }
@@ -1177,11 +1188,13 @@ static void RunGroups(Packet* pk, int bucket)
         if (lite && g_goodDir >= 0) {      // only every 64th frame: uploading and drawing for a bucket the model has no meshes in is wasted work
             if (((g_renderFrame + g.model) & 63) != 0) continue;
             if (!UploadInstances(&pk->data[(size_t)g.first * 16], g.count)) { g_dbgUploadFail++; return; }
+            g_batch.alpha = g.alpha;
             int dr = SampleAttempt(g.model, g_goodDir, bucket, g_goodDist);
             if (dr > 0) NoteDraws(g.model, bit, dr);
             continue;
         }
         if (!UploadInstances(&pk->data[(size_t)g.first * 16], g.count)) { g_dbgUploadFail++; return; }
+        g_batch.alpha = g.alpha;
         int order[6], n = 0; if (g_goodDir >= 0) order[n++] = g_goodDir; for (int c = 0; c < 6; c++) if (c != g_goodDir) order[n++] = c;
         int draws = 0;
         {   // the sample must sit where the game does not cull it: first try other distances along the calibrated direction (steep downward views cull the usual 4 m)
@@ -1317,8 +1330,10 @@ static void __fastcall CbDraw(CbDc* dc, void*)
         }
         // evaluate the previous frame: confirmed models that never drew are counted as failures
         if (g_curPacket && (g_ranMask != 0)) {
+            int last = -1;
             for (const Group& g : g_curPacket->groups) {
-                int m = g.model & (kMaxModels - 1);
+                int m = g.model & (kMaxModels - 1); if (m == last) continue;      // another fade level of the same model
+                last = m;
                 if (g_mstate[m] == 1) { if (g_frameDraws[m] > 0) g_mtries[m] = 0; else if (++g_mtries[m] > 600) { g_mstate[m] = 0; g_mtries[m] = 0; Log("model %d: lost (no draws for 600 frames) -> back to probing", m); } }
             }
         }
@@ -1453,7 +1468,7 @@ static void LogDebugStats(const Packet& pk, LONG f)
             last = now; size_t tris; { std::lock_guard<std::mutex> l(g_instMx); tris = g_byTri.size(); }
             const float* cam = (const float*)A(G.CamPos);
             const float* rr = (const float*)A(G.CamRows());
-            Log("[stat] amb=%u,%u cam=%.0f,%.0f,%.0f pitchZ=%.2f tris=%zu groups=%zu inst=%zu | cand=%ld supp=%ld | fallbackRuns=%ld lastFrameDraws=%ld framesWithDraws=%ld/%ld", (unsigned)g_ambB32, (unsigned)g_ambB33, cam[0], cam[1], cam[2], rr[6], tris, pk.groups.size(), pk.data.size() / 16, g_candCount, g_candSuppressed, g_fbRuns, (long)g_lastDraws, (long)g_lastDrawFrames, (long)g_renderFrame);
+            Log("[stat] amb=%u cam=%.0f,%.0f,%.0f pitchZ=%.2f tris=%zu groups=%zu inst=%zu | cand=%ld supp=%ld | fallbackRuns=%ld lastFrameDraws=%ld framesWithDraws=%ld/%ld", (unsigned)g_ambB33, cam[0], cam[1], cam[2], rr[6], tris, pk.groups.size(), pk.data.size() / 16, g_candCount, g_candSuppressed, g_fbRuns, (long)g_lastDraws, (long)g_lastDrawFrames, (long)g_renderFrame);
             { std::string gs; char t[64]; for (const Group& g : pk.groups) { sprintf(t, " %d:%d/%d f=%.2f", g.model, g.count, g_preCnt[g.model], g.count ? g_fSum[g.model] / g.count : 0.f); gs += t; } Log("[groups]%s", gs.c_str()); }
         }
     }
@@ -1996,6 +2011,7 @@ static void LoadConfig(const std::string& iniPath, const std::string& modDir)
     cfg.normalTilt = ini.Float("NormalTilt", cfg.normalTilt);
     cfg.edgeSoft = ini.Float("EdgeSoft", cfg.edgeSoft);
     cfg.fadeWidth = ini.Float("FadeWidth", cfg.fadeWidth);
+    cfg.fadeMode = ini.Int("FadeMode", cfg.fadeMode);
     char materials[512]; GetPrivateProfileStringA("Main", "GrassMaterials", cfg.grassMaterials.c_str(), materials, sizeof materials, iniPath.c_str()); cfg.grassMaterials = materials;
     cfg.radiusMul = ini.Float("RadiusMultiplier", cfg.radiusMul);
     cfg.dumpProcedural = ini.Int("DumpProcedural", cfg.dumpProcedural);

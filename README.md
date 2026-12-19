@@ -45,6 +45,7 @@ Copy `GTAIV.ProperGrass.asi` and `ProperGrass.ini` into the `plugins` folder nex
 | `RadiusMultiplier` | 1.5 | Plant radius = (20 + 0.5 x Detail Distance) x this value |
 | `DrawDistance` | 0 | Fixed radius in metres (0 = use the formula above) |
 | `FadeWidth` | 12 | Metres over which plants grow in at the edge of the radius |
+| `FadeMode` | 0 | 0 = plants grow in over `FadeWidth`, 1 = they fade in with the game's own dithering |
 | `DensityMultiplier` | 1.0 | Scales plant density |
 | `PlantScale` | 1.0 | Size of all plants, width and height (0.25 - 3.0) |
 | `SlopeAlign` | 1 | How much plants follow the slope: 1 = perpendicular to the ground, 0 = straight up like vanilla |

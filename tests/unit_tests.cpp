@@ -166,6 +166,14 @@ static void TestVegetationAndItems()
     G = GameAddrs(); g_items.clear(); g_itemsValid = false;
 }
 
+static void TestFadeAlpha()
+{
+    CHECK(FadeAlpha(0.f) == 0);              // out of range: not drawn
+    CHECK(FadeAlpha(0.01f) == 255 / kFadeSteps);
+    CHECK(FadeAlpha(0.5f) == 127);
+    CHECK(FadeAlpha(1.f) == 255);            // past the fade: opaque
+}
+
 // The release INI must describe exactly the defaults the code uses (a player without the INI gets the same game).
 static void TestReleaseIniMatchesDefaults()
 {
@@ -174,7 +182,7 @@ static void TestReleaseIniMatchesDefaults()
 #define SAME(f) do { g_checks++; if (!(cfg.f == kDefaults.f)) { g_failed++; printf("  FAIL release INI and code default differ: %s\n", #f); } } while (0)
     SAME(enabled); SAME(triCapacity); SAME(maxInstances); SAME(debug); SAME(grassTag); SAME(profile); SAME(toggleKey); SAME(frustumCull);
     SAME(cullKey); SAME(grassMaterialFix); SAME(dumpProcedural); SAME(instanceProps); SAME(drawDistance); SAME(densityMul); SAME(radiusMul);
-    SAME(plantScale); SAME(slopeAlign); SAME(normalTilt); SAME(edgeMargin); SAME(edgeSoft); SAME(fadeWidth); SAME(grassMaterials);
+    SAME(plantScale); SAME(slopeAlign); SAME(normalTilt); SAME(edgeMargin); SAME(edgeSoft); SAME(fadeWidth); SAME(fadeMode); SAME(grassMaterials);
     SAME(testRoute); SAME(testRun); SAME(testRecordKey); SAME(testHour); SAME(testWeather); SAME(testSettle);
 #undef SAME
     cfg = kDefaults;
@@ -244,7 +252,7 @@ int main(int argc, char** argv)
 {
     setvbuf(stdout, nullptr, _IONBF, 0);
     TestParsePattern(); TestRandom(); TestEdgeKeys(); TestTriZAt(); TestViewCone(); TestEdgeFactor(); TestComputeBase();
-    TestPatchVsText(); TestVegetationAndItems(); TestReleaseIniMatchesDefaults(); TestConfigLimits();
+    TestPatchVsText(); TestVegetationAndItems(); TestFadeAlpha(); TestReleaseIniMatchesDefaults(); TestConfigLimits();
     printf("unit tests: %d checks, %d failed\n", g_checks, g_failed);
     int badExe = 0;
     for (int i = 1; i < argc; i++) badExe += !TestExecutable(argv[i]);
