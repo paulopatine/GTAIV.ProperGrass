@@ -322,7 +322,7 @@ static std::mutex g_instMx;
 static std::unordered_map<uintptr_t, TriData> g_byTri;     // tri ptr -> instances
 static std::unordered_set<int> g_badModels;                          // models we could not instance (fall back to game entities)
 static std::unordered_set<int> g_seenModels;
-static volatile LONG g_candCount = 0, g_candSuppressed = 0, g_candEntities = 0;
+static volatile LONG g_candCount = 0, g_candSuppressed = 0;
 static std::mutex g_badMx;
 static bool g_vegSeen[kMaxModels];
 static bool Rd(uintptr_t p, uintptr_t* o) { if (!p || IsBadReadPtr((void*)p, 4)) return false; *o = *(uintptr_t*)p; return true; }
@@ -437,9 +437,16 @@ static void hCandAddImpl(void* mgr, void* edx, const float* pos, const float* nr
         const bool modelOk = model >= 0 && model < kMaxModels;
         if (modelOk) { g_vegSeen[model] = true; g_isProp[model] = g_items[idx].veg ? 0 : 1; if (!g_mname[model][0]) strncpy(g_mname[model], g_items[idx].name, 47); }
         if (modelOk && g_mstate[model] != 1) { std::lock_guard<std::mutex> l(g_instMx); g_seenModels.insert(model); }
-        static LONG s_pass[kMaxModels];
+        static LONG s_pass[kMaxModels]; static DWORD s_asked[kMaxModels];
         if (cfg.grassMaterialFix && g_mode != 1 && SpotCovered((uintptr_t)tri, pos)) { Bump(g_itemSupp, idx); return; }      // under a road: neither an instance nor a game entity
-        bool doSupp = false; if (g_mode == 0 && modelOk && g_mstate[model] != 2 && ModelResident(model)) { LONG pc = InterlockedIncrement(&s_pass[model]); doSupp = (pc & 31) != 0; /* 1 in 32 stays a real game entity: keeps the model referenced/streamed in */ }
+        bool doSupp = false;
+        if (g_mode == 0 && modelOk && g_mstate[model] != 2) {
+            doSupp = (InterlockedIncrement(&s_pass[model]) & 31) != 0;      // 1 in 32 stays a real game entity: keeps the model referenced/streamed in
+            if (doSupp && !ModelResident(model)) {      // not streamed in yet: a game entity asks for it, the other plants appear once it is there
+                const DWORD now = GetTickCount();
+                if (now - s_asked[model] > 1000) { s_asked[model] = now; doSupp = false; }
+            }
+        }
         if (doSupp) {
             Bump(g_itemSupp, idx);
             StoreInstance(tri, MakeInstance(it, idx, model, pos, nrm));
@@ -447,7 +454,7 @@ static void hCandAddImpl(void* mgr, void* edx, const float* pos, const float* nr
             return;               // do not create a game entity
         }
     }
-    InterlockedIncrement(&g_nEnt); InterlockedIncrement(&g_candEntities);
+    InterlockedIncrement(&g_nEnt);
     if (cfg.grassMaterialFix) MarkTriEntity((uintptr_t)tri, pos);
     oCandAdd(mgr, edx, pos, nrm, item, tri);
 }
@@ -1152,8 +1159,7 @@ static void RunGroups(Packet* pk, int bucket)
         }
         for (int a = 0; a < n && draws <= 0; a++) { draws = SampleAttempt(g.model, order[a], bucket); if (draws > 0 && g_goodDir != order[a]) { g_goodDir = order[a]; g_goodDirPub = g_goodDir; Log("sample direction re-calibrated to %d", g_goodDir); } }
         if (draws > 0) NoteDraws(g.model, bit, draws);
-        else if (draws == 0 && !(g_bucketMask[g.model & (kMaxModels - 1)] & bit)) g_emptyMask[g.model & (kMaxModels - 1)] |= bit;
-        else if (draws < 0) { g_mstate[g.model & (kMaxModels - 1)] = 2; g_failFrame[g.model & (kMaxModels - 1)] = (LONG)g_renderFrame; Log("model %d (%s): a mesh cannot be instanced -> back to game entities", g.model, g_mname[g.model & (kMaxModels - 1)]); continue; }
+        else if (draws == 0 && !(g_bucketMask[g.model & (kMaxModels - 1)] & bit)) g_emptyMask[g.model & (kMaxModels - 1)] |= bit;      // draws < 0: the model is not streamed in (any more), it comes back
         if (logged < 30 && draws > 0) { logged++; Log("run: bucket=%d model=%d count=%u draws=%d goodDir=%d", bucket, g.model, g.count, draws, g_goodDir); }
     }
     // 2) probe models still in the unknown state (a few per frame)
@@ -1165,8 +1171,7 @@ static void RunGroups(Packet* pk, int bucket)
             int m = unknown[(rr++) % unknown.size()];
             int dir = g_goodDir >= 0 ? g_goodDir : (g_mtries[m] % 6);
             int draws = SampleAttempt(m, dir, bucket, g_goodDist);
-            if (draws == -2) { static uint8_t noList[kMaxModels]; g_mstate[m] = 2; g_failFrame[m] = (LONG)g_renderFrame - 1740;      // the list appears once the model has streamed in: try again after ~60 frames (cheap, nothing is drawn)
-                 if (noList[m] < 255) noList[m]++; if (noList[m] <= 3) Log("model %d (%s): drawable has no mesh list -> staying on game entities", m, g_mname[m]); continue; }
+            if (draws == -2) continue;      // not streamed in yet
             if (g_batch.failedDips && draws > 0) draws = 0;      // a model is only confirmed when ALL its meshes instance cleanly
             if (draws > 0) { g_mstate[m] = 1; g_mtries[m] = 0; if (g_goodDir < 0) { g_goodDir = dir; g_goodDirPub = dir; } Log("model %d (%s): probe OK (bucket %d, dir %d) -> instancing enabled", m, g_mname[m], bucket, dir); }
             else if (++g_mtries[m] > 6000) { static uint8_t failed[kMaxModels]; if (ModelResident(m) && failed[m] < 255) failed[m]++; g_mstate[m] = 2; g_failFrame[m] = failed[m] >= 3 ? 0x7fffffff : (LONG)g_renderFrame;      // a loaded model that never draws in 3 full rounds stays on game entities for good
@@ -1526,12 +1531,12 @@ static bool HookPresent(IDirect3DDevice9* d)
     return ok;
 }
 
-static volatile LONG g_lastInst = 0;      // instances in the last frame packet
+static volatile LONG g_lastInst = 0, g_lastStored = 0;      // plants in the last frame packet: those of models ready to draw, and all
 // The route, one step per frame.
 static void TestTick()
 {
-    static bool setup = false; static uint32_t cam = 0; static size_t point = 0; static int view = -1, remakes = 0, frames = 0;
-    static DWORD stepAt = 0, playingSince = 0; static LONG suppressed0 = 0, entities0 = 0;
+    static bool setup = false; static uint32_t cam = 0; static size_t point = 0; static int view = -1, frames = 0;
+    static DWORD stepAt = 0, playingSince = 0;
     static const float kViews[5][2] = { { 0, 0 }, { 90, 0 }, { 180, 0 }, { 270, 0 }, { 0, -50 } };      // camera heading from the player's, pitch (degrees)
     const DWORD now = GetTickCount();
     static DWORD firstFrame = 0; if (!firstFrame) firstFrame = now;
@@ -1571,30 +1576,20 @@ static void TestTick()
             Native(N.freeze, ped, false); Native(N.clearArea, p.x, p.y, p.z, 80.f, true); Native(N.requestCollision, p.x, p.y, p.z);
             Native(N.setCoords, ped, p.x, p.y, p.z); Native(N.setHeading, ped, p.heading); Native(N.loadScene, p.x, p.y, p.z);
             Native(N.freeze, ped, true);
-            stepAt = GetTickCount(); frames = 0; remakes = 0; Log("[test] at %s (%.1f %.1f %.1f)", p.name.c_str(), p.x, p.y, p.z);      // loading the scene took a while
+            stepAt = GetTickCount(); frames = 0; Log("[test] at %s (%.1f %.1f %.1f)", p.name.c_str(), p.x, p.y, p.z);      // loading the scene took a while
             return;
         }
         Native(N.camPos, cam, p.x, p.y, p.z + 1.8f); Native(N.camRot, cam, kViews[0][1], 0.f, p.heading + kViews[0][0]);      // above the player's head: another mod may keep the player visible
-        // Plants made before their models streamed in stay game entities, and streaming takes from 1 to 15 seconds: make all plants
-        // again (giving the models that failed meanwhile another chance) until nearly all of them are instances (1 in 32 never is).
-        if (!waited((DWORD)(cfg.testSettle * 500))) return;
-        const LONG entities = g_candEntities - entities0, made = entities + g_candSuppressed - suppressed0;
-        if (remakes == 0 || (remakes < 6 && entities > made / 20)) {
-            if (remakes++) Log("[test] %ld of %ld plants are still game entities: making them again", (long)entities, (long)made);
-            for (uint8_t& st : g_mstate) if (st == 2) st = 0;
-            suppressed0 = g_candSuppressed; entities0 = g_candEntities; stepAt = now; frames = 0;
-            RegenerateAllPlants();
-            return;
-        }
+        if (!waited((DWORD)(cfg.testSettle * 1000))) return;
         view = 0; stepAt = now; frames = 0;
     }
     Native(N.camRot, cam, kViews[view][1], 0.f, p.heading + kViews[view][0]);
-    if (g_shotState == 0 && waited(1500)) {
+    if (g_shotState == 0 && waited(1500) && (g_lastInst >= g_lastStored / 20 * 19 || waited(20000))) {      // the models of the plants may still be streaming in
         char file[MAX_PATH]; snprintf(file, sizeof file, "%s\\%s_%d.bmp", g_shotDir.c_str(), p.name.c_str(), view);
         g_shotFile = file; InterlockedExchange(&g_shotState, 1);
     }
     if (g_shotState == 2) {
-        Log("[test] shot %s view %d instances=%ld", p.name.c_str(), view, (long)g_lastInst);
+        Log("[test] shot %s view %d instances=%ld of %ld", p.name.c_str(), view, (long)g_lastInst, (long)g_lastStored);
         InterlockedExchange(&g_shotState, 0); stepAt = now; frames = 0;
         if (++view == 5) { view = -1; stepAt = 0; point++; }
     }
@@ -1622,7 +1617,10 @@ static void __fastcall hGBuild(void* self)
     ApplyRadiusMultiplier();
     Packet& pk = g_packets[f & 3];
     BuildPacket(pk);
-    g_lastInst = (LONG)(pk.data.size() / 16);
+    if (cfg.testRun) {
+        LONG ready = 0; for (const Group& g : pk.groups) if (g_mstate[g.model] == 1 && ModelResident(g.model)) ready += g.count;
+        g_lastInst = ready; g_lastStored = (LONG)(pk.data.size() / 16);
+    }
     if (cfg.profile) { LONGLONG t2 = Qpc(); InterlockedExchangeAdd64(&g_tGameList, t1 - t0); InterlockedExchangeAdd64(&g_tPacket, t2 - t1); InterlockedIncrement(&g_nUpd); }
     LogDebugStats(pk, f);
     RetryFailedModels();

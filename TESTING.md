@@ -16,7 +16,7 @@
       powershell -ExecutionPolicy Bypass -File tests\smoke-test.ps1 -Asi build\GTAIV.ProperGrass.asi -GameDir "<game folder>;<another>"
 
 - **Route with screenshots**: add `-Route tests\route.txt`. The mod (INI `TestRoute`/`TestRun`, set by the script) takes the
-  player to every point of the route at noon, clear weather, no traffic, waits `TestSettle` seconds and saves five views
+  player to every point of the route at noon, clear weather, no traffic, waits `TestSettle` seconds and for the plant models to load, and saves five views
   (four directions and one looking down) as half-size BMPs. The script compares them with `tests\shots\<install>\baseline`:
   a view fails when the image differs by more than `-MaxDiff` percent (a `.diff.png` shows where) or the number of plants by
   more than `-MaxInstDiff` percent. The first run, or any run with `-UpdateBaseline`, is stored as the baseline: look at those
