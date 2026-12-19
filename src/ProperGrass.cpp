@@ -1727,6 +1727,8 @@ static void MaybeDumpProcedural()
 
 static inline void Words(void* bound, uint32_t poly, uint32_t* w)
 {
+    *w = 0;
+    if (!bound || !*(uintptr_t*)bound) return;      // released collision object
     BoundFn1 f0 = *(BoundFn1*)(*(uintptr_t*)bound + 0xD4);
     BoundFn1 f1 = *(BoundFn1*)(*(uintptr_t*)bound + 0x5C);
     *w = f1(bound, f0(bound, poly));
@@ -1783,6 +1785,7 @@ typedef char(__fastcall* BoundGate_t)(void*, void*, void*);
 static BoundGate_t oBoundGate;
 static char __fastcall hBoundGate(void* self, void* edx, void* bound)
 {
+    if (!bound || !*(uintptr_t*)bound) return 0;      // a released collision object (zeroed memory, no vtable): the game's own check would crash on it
     char r = oBoundGate(self, edx, bound);
     if (r || g_mode == 1) return r;
     typedef int(__attribute__((thiscall)) * Cnt_t)(void*);
