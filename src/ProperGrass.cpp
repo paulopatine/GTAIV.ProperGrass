@@ -407,6 +407,12 @@ static void CheckItemTable()
         Log("plant scale x%.2f applied to %d vegetation items", cfg.plantScale, cnt);
     }
 }
+// The game ignores the item's scale for models flagged "dynamic" (bit 4 of modelinfo+0x40; see the header of procedural.dat), so they grow at full size.
+static bool ModelIsDynamic(int model)
+{
+    uintptr_t mi, flags;
+    return Rd(A(G.ModelInfoTable) + model * 4, &mi) && mi && Rd(mi + 0x40, &flags) && (flags & 4);
+}
 // One instance from the item's size/rotation/offset ranges. The random numbers come from the spot itself, so the same spot always
 // grows the same plant (no flicker when the game regenerates a triangle).
 static Inst MakeInstance(const uint8_t* it, int idx, int model, const float* pos, const float* nrm)
@@ -422,6 +428,7 @@ static Inst MakeInstance(const uint8_t* it, int idx, int model, const float* pos
     in.sxy = sclMin + Rnd(s) * (sclMax - sclMin);
     in.sz  = szMin + Rnd(s) * (szMax - szMin);
     in.zoff = zoMin + Rnd(s) * (zoMax - zoMin);
+    if (ModelIsDynamic(model)) in.sxy = in.sz = g_isProp[model] ? 1.f : cfg.plantScale;
     memcpy(in.pos, pos, 12); memcpy(in.nrm, nrm, 12);
     in.model = (uint16_t)model; in.align = it[0x34]; in.cov = 0;
     ComputeBase(in);
@@ -1719,7 +1726,7 @@ static void WriteProceduralDump()
     uint32_t n = *(uint32_t*)A(G.ItemCount);
     fprintf(f, "# ProperGrass " PROPERGRASS_VERSION " procedural dump, game %s, uptime %lu s\n", G.name, (unsigned long)(GetTickCount() / 1000));
     fprintf(f, "# items in game table: %u, parsed from procedural.dat: %zu, table check: %d\n", n, g_items.size(), g_tableChecked);
-    fprintf(f, "# columns: idx tagNum tag model(modelinfo index) name class spacing invDensity distGate2 align grid seed flags rot[min,max] scale[min,max] size[min,max] zoff[min,max] resident state seen suppressed draws(total instanced draw calls since start)\n");
+    fprintf(f, "# columns: idx tagNum tag model(modelinfo index) name class spacing invDensity distGate2 align grid seed flags rot[min,max] scale[min,max] size[min,max] zoff[min,max] dyn(1 = the game ignores scale and size) resident state seen suppressed draws(total instanced draw calls since start)\n");
     fprintf(f, "# class: VEG = plant (instanced, DensityMultiplier/PlantScale apply); PROP = litter/rocks/etc. (instanced, InstanceProps=1); OTHER = left to the game (floating items)\n");
     fprintf(f, "# state: 0 = game entities/probing, 1 = instancing OK, 2 = cannot be instanced; - = not instanced\n\n");
     std::unordered_map<int, std::string> tagName; for (auto& kv : g_tagNum) tagName[kv.second] = kv.first;
@@ -1734,9 +1741,9 @@ static void WriteProceduralDump()
         std::string tg = it ? it->tag : (tagName.count(tagNum) ? tagName[tagNum] : "?");
         auto& pt = perTag[tg]; if (isInst) pt.first++; else pt.second++;
         bool inRange = model >= 0 && model < kMaxModels;
-        fprintf(f, "%3u %3d %-34s %5d %-26s %-5s sp=%.2f inv=%.4f d2=%.0f al=%u grid=%u seed=%u fl=%u rot[%.2f,%.2f] scl[%.2f,%.2f] sz[%.2f,%.2f] zo[%.2f,%.2f] res=%d st=%c seen=%ld supp=%ld draws=%ld\n",
+        fprintf(f, "%3u %3d %-34s %5d %-26s %-5s sp=%.2f inv=%.4f d2=%.0f al=%u grid=%u seed=%u fl=%u rot[%.2f,%.2f] scl[%.2f,%.2f] sz[%.2f,%.2f] zo[%.2f,%.2f] dyn=%d res=%d st=%c seen=%ld supp=%ld draws=%ld\n",
             i, tagNum, tg.c_str(), model, it ? it->name : "?", isVeg ? "VEG" : isInst ? "PROP" : "OTHER", fl[2], fl[3], fl[4], r[0x34], r[0x35], r[0x36], r[0x37],
-            fl[5], fl[6], fl[7], fl[8], fl[9], fl[10], fl[11], fl[12], inRange && ModelResident(model) ? 1 : 0,
+            fl[5], fl[6], fl[7], fl[8], fl[9], fl[10], fl[11], fl[12], inRange && ModelIsDynamic(model) ? 1 : 0, inRange && ModelResident(model) ? 1 : 0,
             isInst && inRange ? '0' + g_mstate[model] : '-', (long)g_itemSeen[i & 255], (long)g_itemSupp[i & 255], isInst && inRange ? (long)g_totalDraws[model] : 0L);
     }
     fprintf(f, "\n# summary: %d VEG, %d PROP, %d OTHER items\n# per tag (VEG+PROP/OTHER):", veg, prop, other);
