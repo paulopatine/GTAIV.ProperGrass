@@ -121,6 +121,14 @@ static void TestPatchVsText()
     CHECK(!PatchVsText("vs_3_0\n    dcl_position v0\n    mov r24, c8\n", out));              // shader already uses r24+
     CHECK(!PatchVsText("vs_3_0\n    dcl_position v0\n    mov o0, c8[a0.x]\n", out));         // relative addressing
     CHECK(!PatchVsText("vs_3_0\n    dcl_position v0\n    mov o0, c20\n", out));              // never reads the world matrix
+
+    // the patched shader must pass Microsoft's validator (DXVK accepts anything, the system d3d9.dll does not)
+    if (!LoadD3DX()) { printf("  d3dx9 not available: patched shader not assembled\n"); return; }
+    CHECK(PatchVsText("vs_3_0\n    dcl_position v0\n    dcl_position o0\n    mul r0, v0.y, c9\n    mad r0, v0.x, c8, r0\n    mad r0, v0.z, c10, r0\n    add o0, r0, c11\n", out));
+    ID3DXBufferLite *bin = nullptr, *err = nullptr;
+    CHECK(SUCCEEDED(pAssemble(out.c_str(), (UINT)out.size(), nullptr, nullptr, 0, &bin, &err)) && bin);
+    if (err) { printf("  %s\n", (const char*)err->GetBufferPointer()); err->Release(); }
+    if (bin) bin->Release();
 }
 
 static void TestVegetationAndItems()

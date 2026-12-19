@@ -665,14 +665,14 @@ static bool LoadD3DX()
     Log("d3dx9 not available"); return false;
 }
 
+// Reads at most one constant register per instruction: Direct3D 9 demands it. DXVK does not check, Microsoft's d3d9.dll refuses the shader.
 static const char* kPrologue =
     "    dcl_texcoord6 v12\n    dcl_texcoord7 v13\n    dcl_texcoord8 v14\n    dcl_texcoord9 v15\n"
     "    mov r28, v12\n    mov r29, v13\n    mov r30, v14\n    mov r31, v15\n"
+    "    add r24, r31, c250\n    mul r27, r24.x, c8\n    mad r27, r24.y, c9, r27\n    mad r27, r24.z, c10, r27\n    add r27, r27, c11\n"
     "    mul r24, r28.x, c8\n    mad r24, r28.y, c9, r24\n    mad r24, r28.z, c10, r24\n"
     "    mul r25, r29.x, c8\n    mad r25, r29.y, c9, r25\n    mad r25, r29.z, c10, r25\n"
-    "    mul r26, r30.x, c8\n    mad r26, r30.y, c9, r26\n    mad r26, r30.z, c10, r26\n"
-    "    mad r27, c250.x, c8, c11\n    mad r27, c250.y, c9, r27\n    mad r27, c250.z, c10, r27\n"
-    "    mad r27, r31.x, c8, r27\n    mad r27, r31.y, c9, r27\n    mad r27, r31.z, c10, r27\n";
+    "    mul r26, r30.x, c8\n    mad r26, r30.y, c9, r26\n    mad r26, r30.z, c10, r26\n";
 
 // the constant registers whose values the instance matrix replaces: c0..c3 and c8..c11
 static bool IsVirtualisedConst(int n) { return (n >= 0 && n <= 3) || (n >= 8 && n <= 11); }
