@@ -11,3 +11,21 @@ jobs:
         with:
           name: GTAIV.ProperGrass
           path: build/GTAIV.ProperGrass.asi
+  test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW32
+          install: mingw-w64-i686-gcc
+      - run: CXX=g++ tests/run.sh
+      - name: smoke-test.ps1 parses
+        shell: pwsh
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD\tests\smoke-test.ps1", [ref]$null, [ref]$errors)
+          if ($errors) { $errors; exit 1 }

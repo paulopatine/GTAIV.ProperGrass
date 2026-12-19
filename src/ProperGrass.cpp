@@ -1733,6 +1733,37 @@ static void LoadConfig(const std::string& iniPath, const std::string& modDir)
     cfg.toggleKey = ini.KeyCode("ToggleKey");
 }
 
+// Which executable is this? Fills G; false (and logged) when the build is not supported.
+static bool DetectVersion()
+{
+    auto chk = [&](const char* n, bool ok) { Log("check %-12s %s", n, ok ? "ok" : "FAIL"); return ok; };
+    Log("base=%08x delta=%08x", (unsigned)g_base, (unsigned)(g_base - 0x400000));
+    // A function entry may already start with a jmp (E9) written by another plugin: that still counts as the expected function.
+    auto entry = [&](uintptr_t va, uint8_t want) { BYTE b = *(BYTE*)A(va); return b == want || b == 0xE9; };
+    auto matches = [&](const GameAddrs& g) {
+        const BYTE r = *(BYTE*)A(g.Reset);
+        return ((r == 0xB9 && *(uint32_t*)A(g.Reset + 1) == A(g.PlantMgr)) || r == 0xE9) && *(uint32_t*)A(g.TriCapImm) == 0x200 &&
+               entry(g.GBufferBuild, 0x51) && entry(g.CandidateAdd, 0x55) && entry(g.EntDraw, 0x55) && *(BYTE*)A(g.TriRelease) != 0;
+    };
+    bool ok = false;
+    auto readable = [&](const GameAddrs& g) { return !IsBadReadPtr((void*)A(g.Reset), 8) && !IsBadReadPtr((void*)A(g.TriCapImm), 4) && !IsBadReadPtr((void*)A(g.CandidateAdd), 4); };
+    if (readable(kCE) && matches(kCE)) {
+        G = kCE; ok = true;      // 1.2.0.59: known addresses; the pattern search runs too, as a self-test of the patterns
+        GameAddrs pr; bool pok = ResolveCEPatterns(pr); int bad = pok ? CompareToTable(pr, kCE) : -1;
+        Log("pattern self-test on 1.2.0.59: %s", !pok ? "some patterns were not found" : (bad == 0 ? "all patterns resolve to the table addresses" : "MISMATCH, see above"));
+    }
+    else if (readable(k1080) && matches(k1080)) { G = k1080; ok = true; }
+    else {      // another build of the Complete Edition (for example 1.2.0.43): find everything by pattern
+        GameAddrs pr;
+        if (ResolveCEPatterns(pr) && PatternBuildOk(pr)) { G = pr; G.name = "Complete Edition (found by patterns)"; ok = true; }
+        else Log("pattern search did not find a supported Complete Edition build");
+    }
+    chk("executable", ok);
+    if (!ok) { Log("unsupported executable (signature mismatch) - disabled"); return false; }
+    Log("detected game version: %s", G.name);
+    return true;
+}
+
 static HMODULE g_self;
 static DWORD WINAPI InitThread(LPVOID)
 {
@@ -1752,34 +1783,7 @@ static DWORD WINAPI InitThread(LPVOID)
     Log("ProperGrass " PROPERGRASS_VERSION " starting (enabled=%d tri=%d maxInst=%d density=%.2f radius=%.2f scale=%.2f slope=%.2f)", cfg.enabled, cfg.triCapacity, cfg.maxInstances, cfg.densityMul, cfg.radiusMul, cfg.plantScale, cfg.slopeAlign);
     if (!cfg.enabled) return 0;
 
-    // identity check: which executable is this?
-    {
-        auto chk = [&](const char* n, bool ok) { Log("check %-12s %s", n, ok ? "ok" : "FAIL"); return ok; };
-        Log("base=%08x delta=%08x", (unsigned)g_base, (unsigned)(g_base - 0x400000));
-        // A function entry may already start with a jmp (E9) written by another plugin: that still counts as the expected function.
-        auto entry = [&](uintptr_t va, uint8_t want) { BYTE b = *(BYTE*)A(va); return b == want || b == 0xE9; };
-        auto matches = [&](const GameAddrs& g) {
-            const BYTE r = *(BYTE*)A(g.Reset);
-            return ((r == 0xB9 && *(uint32_t*)A(g.Reset + 1) == A(g.PlantMgr)) || r == 0xE9) && *(uint32_t*)A(g.TriCapImm) == 0x200 &&
-                   entry(g.GBufferBuild, 0x51) && entry(g.CandidateAdd, 0x55) && entry(g.EntDraw, 0x55) && *(BYTE*)A(g.TriRelease) != 0;
-        };
-        bool ok = false;
-        auto readable = [&](const GameAddrs& g) { return !IsBadReadPtr((void*)A(g.Reset), 8) && !IsBadReadPtr((void*)A(g.TriCapImm), 4) && !IsBadReadPtr((void*)A(g.CandidateAdd), 4); };
-        if (readable(kCE) && matches(kCE)) {
-            G = kCE; ok = true;      // 1.2.0.59: known addresses; the pattern search runs too, as a self-test of the patterns
-            GameAddrs pr; bool pok = ResolveCEPatterns(pr); int bad = pok ? CompareToTable(pr, kCE) : -1;
-            Log("pattern self-test on 1.2.0.59: %s", !pok ? "some patterns were not found" : (bad == 0 ? "all patterns resolve to the table addresses" : "MISMATCH, see above"));
-        }
-        else if (readable(k1080) && matches(k1080)) { G = k1080; ok = true; }
-        else {      // another build of the Complete Edition (for example 1.2.0.43): find everything by pattern
-            GameAddrs pr;
-            if (ResolveCEPatterns(pr) && PatternBuildOk(pr)) { G = pr; G.name = "Complete Edition (found by patterns)"; ok = true; }
-            else Log("pattern search did not find a supported Complete Edition build");
-        }
-        chk("executable", ok);
-        if (!ok) { Log("unsupported executable (signature mismatch) - disabled"); return 0; }
-        Log("detected game version: %s", G.name);
-    }
+    if (!DetectVersion()) return 0;
     LoadMaterialNames(dir + "\\common\\data\\materials\\materials.dat");
     ParseProcedural((dir + "\\common\\data\\materials\\procedural.dat").c_str());
     if (!g_itemsValid) return 0;

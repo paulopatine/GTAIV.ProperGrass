@@ -1,5 +1,23 @@
-# Release checklist
+# Testing
 
+## Automated tests
+
+- **Unit tests** (no game needed): `tests/run.sh` builds `build/unit_tests.exe` and runs it (natively on Windows/MSYS2,
+  through Wine on Linux). It covers the pattern parser, random placement, edge keys, triangle heights, the view cone,
+  EdgeMargin/EdgeSoft, slope alignment, the vertex shader patcher, procedural.dat parsing, the INI limits, and checks that
+  `release/ProperGrass.ini` holds exactly the defaults of the code. CI runs it on every push (`test` job).
+- **Version detection**: `tests/run.sh "<path>\GTAIV.exe" ...` (or `build\unit_tests.exe "<path>\GTAIV.exe" ...`) also
+  runs the plugin's version detection on each executable; for 1.2.0.59 the byte patterns must resolve to the address table.
+- **In-game smoke test** (Windows): `tests\smoke-test.ps1` installs a build in each game folder, starts the game and
+  passes when the version is detected, the hooks are installed, `[perf]` lines show instanced plants and the game keeps
+  running for a minute with no exception inside the mod. The original `.asi` and INI are put back afterwards
+  (`-KeepBuild` leaves the build installed). Turn on Skip Menu (FusionFix or ZolikaPatch) so the game loads a save by itself.
+
+      powershell -ExecutionPolicy Bypass -File tests\smoke-test.ps1 -Asi build\GTAIV.ProperGrass.asi -GameDir "<game folder>", "<another>"
+
+## Release checklist
+
+- [ ] Unit tests and the smoke test pass on every supported version
 - [ ] Fresh start, new save, walk through Firefly Island, Meadows Park, Middle Park, airport highway
 - [ ] Without DXVK (native D3D9)
 - [ ] Without the DLSS-IV plugin
