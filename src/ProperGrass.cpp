@@ -1179,13 +1179,13 @@ static void RunGroups(Packet* pk, int bucket)
         if (logged < 30 && draws > 0) { logged++; Log("run: bucket=%d model=%d count=%u draws=%d goodDir=%d", bucket, g.model, g.count, draws, g_goodDir); }
     }
     // 2) probe models still in the unknown state (a few per frame)
-    static size_t rr = 0; std::vector<int> unknown;
+    static size_t turns[8]; std::vector<int> unknown;      // one count per bucket: with a shared one, a model could be tried only in the buckets where it has no mesh
     { std::lock_guard<std::mutex> l(g_instMx); for (int m : g_seenModels) if (g_mstate[m] == 0) unknown.push_back(m); }
     if (!unknown.empty()) {
         if (!UploadInstances(g_zeroInst, 1)) return;
         for (int k = 0; k < 4 && k < (int)unknown.size(); k++) {
-            int m = unknown[(rr++) % unknown.size()];
-            const int n = g_mtries[m]; const bool calibrated = g_goodDir >= 0 && !(n & 1);      // every other try looks for another spot: the calibrated one is culled in some views
+            const size_t turn = turns[bucket & 7]++; const int m = unknown[turn % unknown.size()];
+            const int n = (int)(turn / unknown.size()); const bool calibrated = g_goodDir >= 0 && !(n & 1);      // every other try looks for another spot: the calibrated one is culled in some views
             int dir = calibrated ? g_goodDir : (n >> 1) % 6;
             int draws = SampleAttempt(m, dir, bucket, calibrated ? g_goodDist : kSampleDists[(n / 12) % 5]);
             if (draws == -2) {
