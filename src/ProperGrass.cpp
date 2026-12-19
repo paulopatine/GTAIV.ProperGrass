@@ -880,7 +880,7 @@ static bool PatchVtable(void* obj, int idx, void* fn, void*& orig)
 }
 
 static std::string g_routePath;
-static bool HookPresent(IDirect3DDevice9*);
+static HRESULT STDMETHODCALLTYPE hEndScene(IDirect3DDevice9*);
 static bool EnsureDevice()
 {
     if (g_dev) return true;
@@ -888,7 +888,7 @@ static bool EnsureDevice()
     if (!d || IsBadReadPtr(d, 4)) return false;
     g_dev = d;
     { IDirect3DSurface9* bb = nullptr; D3DSURFACE_DESC bd = {}; if (SUCCEEDED(d->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb) { bb->GetDesc(&bd); bb->Release(); if (bd.Height) g_aspect = (float)bd.Width / bd.Height; } }
-    bool ok = PatchVtable(d, 82, (void*)&hDIP, g_vtblOrig[82]) && PatchVtable(d, 16, (void*)&hReset, g_vtblOrig[16]) && (g_routePath.empty() || HookPresent(d));
+    bool ok = PatchVtable(d, 82, (void*)&hDIP, g_vtblOrig[82]) && PatchVtable(d, 16, (void*)&hReset, g_vtblOrig[16]) && (g_routePath.empty() || PatchVtable(d, 42, (void*)&hEndScene, g_vtblOrig[42]));
     Log("device %p hooks %s", d, ok ? "ok" : "FAILED");
     return ok;
 }
@@ -1559,20 +1559,18 @@ static void CaptureBackBuffer(IDirect3DDevice9* d)      // half size (2x2 averag
     if (sys) sys->Release();
     bb->Release();
 }
-// the game presents through the swap chain, not through the device
-typedef HRESULT(STDMETHODCALLTYPE* Present_t)(IDirect3DSwapChain9*, const RECT*, const RECT*, HWND, const RGNDATA*, DWORD);
-static void* g_origPresent;
-static HRESULT STDMETHODCALLTYPE hPresent(IDirect3DSwapChain9* sc, const RECT* src, const RECT* dst, HWND wnd, const RGNDATA* dirty, DWORD flags)
+// The scene that ends with the back buffer as render target has the whole image. Not in Present: the Steam overlay takes a hook there as the
+// original function when FusionFix asks for the swap chain, and the two call each other forever.
+static HRESULT STDMETHODCALLTYPE hEndScene(IDirect3DDevice9* d)
 {
-    if (g_shotState == 1) { CaptureBackBuffer(g_dev); InterlockedExchange(&g_shotState, 2); }
-    return ((Present_t)g_origPresent)(sc, src, dst, wnd, dirty, flags);
-}
-static bool HookPresent(IDirect3DDevice9* d)
-{
-    IDirect3DSwapChain9* sc = nullptr; if (FAILED(d->GetSwapChain(0, &sc)) || !sc) return false;
-    bool ok = PatchVtable(sc, 3, (void*)&hPresent, g_origPresent);
-    sc->Release();
-    return ok;
+    const HRESULT hr = ((HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*))g_vtblOrig[42])(d);
+    if (g_shotState != 1) return hr;
+    IDirect3DSurface9 *rt = nullptr, *bb = nullptr;
+    d->GetRenderTarget(0, &rt); d->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb);
+    if (rt && rt == bb) { CaptureBackBuffer(d); InterlockedExchange(&g_shotState, 2); }
+    if (rt) rt->Release();
+    if (bb) bb->Release();
+    return hr;
 }
 
 static volatile LONG g_lastInst = 0, g_lastStored = 0;      // plants in the last frame packet: those of models ready to draw, and all
