@@ -1005,7 +1005,8 @@ static void BuildPacket(Packet& pk)
             dst[0] = B[0] * f; dst[1] = B[1] * f; dst[2] = B[2] * f; dst[3] = 0.f;
             dst[4] = B[3] * f; dst[5] = B[4] * f; dst[6] = B[5] * f; dst[7] = 0.f;
             dst[8] = B[6] * f; dst[9] = B[7] * f; dst[10] = B[8] * f; dst[11] = 0.f;
-            dst[12] = in->pos[0]; dst[13] = in->pos[1]; dst[14] = in->t0z - minZ * in->sz * f; dst[15] = 1.f;
+            const float lift = -minZ * f;      // the model's lowest point sits on the spot: moved along its own up axis, which leans on slopes
+            dst[12] = in->pos[0] + B[6] * lift; dst[13] = in->pos[1] + B[7] * lift; dst[14] = in->t0z + B[8] * lift; dst[15] = 1.f;
             dst += 16;
         }
         b.clear();
