@@ -37,7 +37,7 @@ In short: that mod makes the game's own system hold more; this one replaces how 
 - `d3dx9_43.dll` (installed by the DirectX redistributable that ships with the game).
 
 ## Install
-Copy `GTAIV.ProperGrass.asi` and `ProperGrass.ini` into the `plugins` folder next to `GTAIV.exe`, or next to `GTAIV.exe` itself if that is where your other ASI plugins live. Keep both files together: the INI and the log (`ProperGrass.log`) are read from and written to the folder of the `.asi`. Uninstall by deleting both files.
+Copy `GTAIV.ProperGrass.asi` and `ProperGrass.ini` into the `plugins` folder next to `GTAIV.exe`, or next to `GTAIV.exe` itself if that is where your other ASI plugins live. Keep both files together: the INI and the log (`ProperGrass.log`) are read from and written to the folder of the `.asi`. Uninstall by deleting both files. If you prefer the INI to have the same name as the `.asi`, rename it to `GTAIV.ProperGrass.ini`; when both exist, that one is used.
 
 ## Settings (`ProperGrass.ini`)
 | Key | Default | Meaning |

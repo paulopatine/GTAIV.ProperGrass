@@ -2041,7 +2041,8 @@ static DWORD WINAPI InitThread(LPVOID)
     { char* ss = strrchr(selfPath, '\\'); if (ss) *ss = 0; else strcpy(selfPath, path); }
     std::string modDir = selfPath;
     g_log = fopen((modDir + "\\ProperGrass.log").c_str(), "w");
-    std::string ini = modDir + "\\ProperGrass.ini";
+    std::string ini = modDir + "\\GTAIV.ProperGrass.ini";      // optional name that sorts next to the .asi
+    if (GetFileAttributesA(ini.c_str()) == INVALID_FILE_ATTRIBUTES) ini = modDir + "\\ProperGrass.ini";
     AddVectoredExceptionHandler(1, VehLog);
     LoadConfig(ini, modDir);
     if (!cfg.testRoute.empty()) { g_routePath = modDir + "\\" + cfg.testRoute; g_shotDir = modDir + "\\ProperGrass.shots"; LoadRoute(); }
