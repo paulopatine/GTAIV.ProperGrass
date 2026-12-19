@@ -338,6 +338,7 @@ static std::unordered_map<std::string, int> g_tagNum;
 static LONG g_failFrame[kMaxModels];
 static uint8_t g_mstate[kMaxModels];   // 0 unknown (game entities + probing), 1 instancing OK (candidates suppressed), 2 gave up
 static int g_mtries[kMaxModels];
+static uint8_t g_failCount[kMaxModels];      // failed probe rounds with the model loaded
 static int g_tableChecked = 0;   // 0 unknown, 1 ok, -1 mismatch
 static volatile LONG g_itemSeen[256], g_itemSupp[256];   // per procedural.dat item: candidates seen / suppressed (DumpProcedural)
 static void MaybeDumpProcedural();
@@ -425,6 +426,7 @@ static void StoreInstance(const void* tri, const Inst& in)
     for (int k = 0; k < 3; k++) { if (in.pos[k] < td.bmin[k]) td.bmin[k] = in.pos[k]; if (in.pos[k] > td.bmax[k]) td.bmax[k] = in.pos[k]; }
     g_seenModels.insert(in.model);
 }
+static bool HoldsFailedModel(const TriData& td) { for (const Inst& in : td.v) if (g_mstate[in.model] == 2) return true; return false; }
 static void hCandAddImpl(void* mgr, void* edx, const float* pos, const float* nrm, const void* item, const void* tri)
 {
     InterlockedIncrement(&g_candCount);
@@ -441,7 +443,7 @@ static void hCandAddImpl(void* mgr, void* edx, const float* pos, const float* nr
         if (cfg.grassMaterialFix && g_mode != 1 && SpotCovered((uintptr_t)tri, pos)) { Bump(g_itemSupp, idx); return; }      // under a road: neither an instance nor a game entity
         bool doSupp = false;
         if (g_mode == 0 && modelOk && g_mstate[model] != 2) {
-            doSupp = (InterlockedIncrement(&s_pass[model]) & 31) != 0;      // 1 in 32 stays a real game entity: keeps the model referenced/streamed in
+            doSupp = (g_mstate[model] == 1 || !g_failCount[model]) && (InterlockedIncrement(&s_pass[model]) & 31) != 0;      // 1 in 32 stays a real game entity: keeps the model referenced/streamed in
             if (doSupp && !ModelResident(model)) {      // not streamed in yet: a game entity asks for it, the other plants appear once it is there
                 const DWORD now = GetTickCount();
                 if (now - s_asked[model] > 1000) { s_asked[model] = now; doSupp = false; }
@@ -480,7 +482,7 @@ static std::unordered_map<uintptr_t, TriGeom> g_geom;                    // unde
 static std::unordered_map<uint64_t, std::vector<uintptr_t>> g_geomCell;  // 4 m cells -> triangles touching them
 static thread_local bool t_injecting = false;                             // the game is building a triangle the mod gave a grass tag
 static thread_local uintptr_t t_rec = 0; static thread_local uint32_t t_slot = 0;      // ... for this scan record and slot
-static std::unordered_set<uintptr_t> g_releaseQ;      // mod-tagged triangles with game objects near a surface that just came: check, maybe regenerate
+static std::unordered_set<uintptr_t> g_releaseQ;      // triangles to check and maybe regenerate: game objects near a surface that just came, or instances of a model that failed its probe
 static const float kCell = 4.f;
 // The plant manager keeps its triangles in one array; a pointer is a triangle that is still spawned when it lies inside the array and
 // bit 2 of its state byte is set (the game clears it when the slot is released).
@@ -1134,6 +1136,12 @@ static void NoteDraws(int model, uint8_t bit, int draws)
     const int m = model & (kMaxModels - 1);
     g_frameDraws[m] += draws; g_bucketMask[m] |= bit; g_emptyMask[m] &= (uint8_t)~bit;
 }
+// A model turned out not to be instanceable: the triangles that hold instances of it are made again, now with game objects.
+static void ReleaseFailedInstances()
+{
+    std::lock_guard<std::mutex> l(g_instMx);
+    for (const auto& t : g_byTri) if (HoldsFailedModel(t.second)) g_releaseQ.insert(t.first);
+}
 static void RunGroups(Packet* pk, int bucket)
 {
     if (!EnsureDevice()) return;
@@ -1171,11 +1179,14 @@ static void RunGroups(Packet* pk, int bucket)
             int m = unknown[(rr++) % unknown.size()];
             int dir = g_goodDir >= 0 ? g_goodDir : (g_mtries[m] % 6);
             int draws = SampleAttempt(m, dir, bucket, g_goodDist);
-            if (draws == -2) continue;      // not streamed in yet
+            if (draws == -2) {
+                if (!ModelResident(m)) continue;      // not streamed in yet
+                g_mtries[m] = 6000; g_failCount[m] = 2; draws = 0;      // loaded, but without a mesh list: it can never be instanced
+            }
             if (g_batch.failedDips && draws > 0) draws = 0;      // a model is only confirmed when ALL its meshes instance cleanly
             if (draws > 0) { g_mstate[m] = 1; g_mtries[m] = 0; if (g_goodDir < 0) { g_goodDir = dir; g_goodDirPub = dir; } Log("model %d (%s): probe OK (bucket %d, dir %d) -> instancing enabled", m, g_mname[m], bucket, dir); }
-            else if (++g_mtries[m] > 6000) { static uint8_t failed[kMaxModels]; if (ModelResident(m) && failed[m] < 255) failed[m]++; g_mstate[m] = 2; g_failFrame[m] = failed[m] >= 3 ? 0x7fffffff : (LONG)g_renderFrame;      // a loaded model that never draws in 3 full rounds stays on game entities for good
-                Log("model %d (%s): probe failed (draws=%d, tries=%d, resident=%d) -> staying on game entities%s", m, g_mname[m], draws, g_mtries[m], (int)ModelResident(m), failed[m] >= 3 ? " for good" : ""); }
+            else if (++g_mtries[m] > 6000) { uint8_t& failed = g_failCount[m]; if (ModelResident(m) && failed < 255) failed++; g_mstate[m] = 2; ReleaseFailedInstances(); g_failFrame[m] = failed >= 3 ? 0x7fffffff : (LONG)g_renderFrame;      // a loaded model that never draws in 3 full rounds stays on game entities for good
+                Log("model %d (%s): probe failed (draws=%d, tries=%d, resident=%d) -> staying on game entities%s", m, g_mname[m], draws, g_mtries[m], (int)ModelResident(m), failed >= 3 ? " for good" : ""); }
         }
     }
 }
@@ -1349,7 +1360,8 @@ static void RegenerateCoveredTriangles()
               if (todo.size() >= 64) break;      // the rest waits for the next frame
               const uintptr_t t = *it; it = g_releaseQ.erase(it);
               auto g = g_geom.find(t); if (g == g_geom.end() || !g->second.rec || !arr.Spawned(t)) continue;
-              bool cov = false; const auto& e = g->second.ents; for (size_t k = 0; k + 2 < e.size() && !cov; k += 3) cov = CoveredAt(t, &e[k]);
+              auto td = g_byTri.find(t);
+              bool cov = td != g_byTri.end() && HoldsFailedModel(td->second); const auto& e = g->second.ents; for (size_t k = 0; k + 2 < e.size() && !cov; k += 3) cov = CoveredAt(t, &e[k]);
               if (!cov) continue;      // its game objects stand in the open: keep it
               if (IsBadReadPtr((const void*)(g->second.rec + 0x50), 4)) continue;
               const uintptr_t slots = *(const uintptr_t*)(g->second.rec + 0x50); if (!slots || IsBadReadPtr((const void*)(slots + g->second.slot * 2), 2)) continue;
@@ -1357,7 +1369,7 @@ static void RegenerateCoveredTriangles()
               todo.push_back({ t, { slots, g->second.slot } });
           }
         }
-        if (!todo.empty()) DBG("[cover] regenerating %zu triangles whose game objects were under a surface", todo.size());
+        if (!todo.empty()) DBG("[cover] regenerating %zu triangles (game objects under a surface, or a model that cannot be instanced)", todo.size());
         for (auto& e : todo) { ((void(__fastcall*)(void*))A(G.TriRelease))((void*)e.first); *(uint16_t*)(e.second.first + e.second.second * 2) = 0; }
     }
 }
