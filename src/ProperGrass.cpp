@@ -767,7 +767,6 @@ struct VsPatch { IDirect3DVertexShader9* vs = nullptr; bool failed = false; };
 static std::unordered_map<IDirect3DVertexShader9*, VsPatch> g_vsCache;
 static std::unordered_map<IDirect3DVertexDeclaration9*, IDirect3DVertexDeclaration9*> g_declCache;
 
-static bool g_ownCtor;
 struct Batch { int bucket = -1; float dist = 0; float negT[4] = {0,0,0,0}; int failedDips = 0; int anyDip = 0; bool on = false; UINT count = 0; UINT byteOffset = 0; int model = -1; int draws = 0; bool failed = false; uint8_t alpha = 255; } g_batch;
 
 static IDirect3DVertexShader9* GetPatchedVS(IDirect3DVertexShader9* vs)
@@ -914,7 +913,7 @@ static bool EnsureDevice()
 // ---------------------------------------------------------------- frame packets
 struct Group { int model; uint32_t first; uint32_t count; uint8_t alpha; };
 static int g_preCnt[kMaxModels]; static float g_fSum[kMaxModels];
-struct Packet { float samplePos[3] = {0,0,0}; std::vector<Group> groups; std::vector<float> data; };       // data: 16 floats / instance
+struct Packet { float samplePos[3] = {0,0,0}; std::vector<Group> groups; std::vector<float> data; std::vector<int> probe; };       // data: 16 floats / instance; probe: models still in the unknown state
 static Packet g_packets[4];
 static volatile int g_goodDirPub = -1;
 static volatile LONG g_frameNo = 0;
@@ -958,7 +957,7 @@ static float EdgeFactor(const float* pos, const float (*bnd)[4], int nb)
 }
 static void BuildPacket(Packet& pk)
 {
-    pk.groups.clear(); pk.data.clear();
+    pk.groups.clear(); pk.data.clear(); pk.probe.clear();
     memset(g_preCnt, 0, sizeof g_preCnt); memset(g_fSum, 0, sizeof g_fSum);
     const float* cam = (const float*)A(G.CamPos);
     const float* fwd = (const float*)A(G.CamRows() + 0x10);
@@ -975,6 +974,7 @@ static void BuildPacket(Packet& pk)
     static std::vector<int> used;
     used.clear();
     std::lock_guard<std::mutex> l(g_instMx);
+    for (int m : g_seenModels) if (g_mstate[m] == 0) pk.probe.push_back(m);
     size_t total = 0;
     const TriArray arr;
     for (auto it = g_byTri.begin(); it != g_byTri.end();) {
@@ -1073,13 +1073,29 @@ static void AppendMarker(Packet* pk)
     ((DcAppend_t)A(G.DcAppend))(dc, nullptr);
 }
 
-static const float kIdentity[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+alignas(16) static const float kIdentity[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };      // 16-aligned: read with movaps by the game and by hooks of other plugins
 // The game's entity draw command only uses 0x38 bytes, but ZMenu detours its constructor and writes a matrix up to +0x70:
 // keep a wide margin or that overflows the heap block.
-struct SampleDc { alignas(16) uint8_t mem[0x100] = {}; bool made = false; };
-static std::unordered_map<int, SampleDc*> g_samples;
+struct SampleDc { alignas(16) uint8_t mem[0x100] = {}; };
+static SampleDc* g_samples[kMaxModels];      // made by HoldModel before the first packet with the model is drawn
 // mingw's operator new only guarantees 8-byte alignment, ignoring alignas(16); the game's entity code (and plugins hooking it, e.g. ZMenu) copy matrices with movaps
 static SampleDc* NewSampleDc() { return new (_aligned_malloc(sizeof(SampleDc), 16)) SampleDc(); }
+// The game may unload a model that nothing references, even while we draw it. The constructor of its entity draw command references the
+// model until the frame being built has been drawn, so every frame constructs one per model. Main thread only: the list of references has no lock.
+static void HoldModel(int model)
+{
+    if (!*(uintptr_t*)A(G.ModelInfoTable + 4 * model)) return;
+    static SampleDc spare;
+    SampleDc*& sd = g_samples[model]; const bool first = !sd;
+    if (first) sd = NewSampleDc();
+    ((DcEntityCtor_t)A(G.DcEntityCtor))(first ? sd->mem : spare.mem, nullptr, model, 255, 254, 0, kIdentity, 0, 0);      // the render thread may be using the model's own command
+}
+static void HoldModels(const Packet& pk)
+{
+    int last = -1;
+    for (const Group& g : pk.groups) if (g.model != last) HoldModel(last = g.model);      // the fade levels of a model are neighbours
+    for (int m : pk.probe) HoldModel(m);
+}
 
 static Packet* g_curPacket;               // set by the marker command (render thread)
 static LONG g_fbRuns = 0, g_fbSkip = 0;
@@ -1115,24 +1131,15 @@ static const float kSampleDists[5] = { 4.0f, 2.5f, 1.5f, 7.0f, 10.0f };
 static int SampleAttempt(int model, int dirChoice, int bucket, float dist = 4.0f)
 {
     if (model < 0 || model >= kMaxModels) return 0;
-    if (!DrawableDrawable(model)) return -2;
-    SampleDc*& sd = g_samples[model];
-    if (!sd) sd = NewSampleDc();
+    SampleDc* sd = g_samples[model];
+    if (!sd || !DrawableDrawable(model)) return -2;
     const float* camp = (const float*)A(G.CamPos);
     const float* rows = (const float*)A(G.CamRows());
     int axis = dirChoice >> 1; float sg = (dirChoice & 1) ? 1.f : -1.f;
     float p[3]; for (int k = 0; k < 3; k++) p[k] = camp[k] + sg * dist * rows[axis * 4 + k];
     for (int k = 0; k < 3; k++) g_batch.negT[k] = -p[k];
     g_batch.failed = false; g_batch.draws = 0; g_batch.anyDip = 0; g_batch.failedDips = 0; g_batch.on = true; g_batch.model = model; g_batch.bucket = bucket; g_batch.dist = dist;
-    alignas(16) float m[16];      // 16-aligned: the matrix is read with movaps by the game and by hooks of other plugins
-    memcpy(m, kIdentity, sizeof m); m[12] = p[0]; m[13] = p[1]; m[14] = p[2];
-    if (!sd->made) {
-        g_ownCtor = true;
-        ((DcEntityCtor_t)A(G.DcEntityCtor))(sd->mem, nullptr, model, g_batch.alpha, g_ambB33, 0, m, bucket, 0);
-        g_ownCtor = false; sd->made = true;
-    } else {
-        memcpy(sd->mem + 0x20, &m[12], 12);
-    }
+    memcpy(sd->mem + 0x20, p, 12);
     sd->mem[0x35] = (uint8_t)bucket; sd->mem[0x32] = g_batch.alpha; sd->mem[0x33] = g_ambB33;
     oEntDraw(sd->mem);
     g_batch.on = false;
@@ -1208,7 +1215,7 @@ static void RunGroups(Packet* pk, int bucket)
     }
     // 2) probe models still in the unknown state (a few per frame)
     static size_t turns[8]; std::vector<int> unknown;      // one count per bucket: with a shared one, a model could be tried only in the buckets where it has no mesh
-    { std::lock_guard<std::mutex> l(g_instMx); for (int m : g_seenModels) if (g_mstate[m] == 0) unknown.push_back(m); }
+    for (int m : pk->probe) if (g_mstate[m] == 0) unknown.push_back(m);
     if (!unknown.empty()) {
         if (!UploadInstances(g_zeroInst, 1)) return;
         for (int k = 0; k < 4 && k < (int)unknown.size(); k++) {
@@ -1697,6 +1704,7 @@ static void __fastcall hGBuild(void* self)
     if (cfg.profile) { LONGLONG t2 = Qpc(); InterlockedExchangeAdd64(&g_tGameList, t1 - t0); InterlockedExchangeAdd64(&g_tPacket, t2 - t1); InterlockedIncrement(&g_nUpd); }
     LogDebugStats(pk, f);
     RetryFailedModels();
+    HoldModels(g_packets[(f - 1) & 3]); HoldModels(pk);      // this frame draws the previous packet; the new one becomes current at its end
     AppendMarker(&pk);
 }
 
