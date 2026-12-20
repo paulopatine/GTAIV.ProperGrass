@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.1 (2026-12-20)
+
+### Fixed
+- a possible crash while plants were being drawn: the game could unload a plant's model while the mod was still using it, most likely with little streaming memory left. The mod now reserves the model until the frame is drawn, like the game does for its own objects.
+
+### Updating
+Replace `GTAIV.ProperGrass.asi`. The INI did not change.
+
 ## 1.3.0 (2026-12-19)
 
 ### New
